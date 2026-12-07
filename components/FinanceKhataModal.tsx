@@ -17,7 +17,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { usePrivacy } from "./PrivacyContext";
-import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
+import { calculateLoanLedger, calculateMortgageInterest, formatINR, getTodayIST } from "@/lib/mortgage-engine";
+import InterestControls from "./InterestControls";
 
 export interface FinanceKhataCustomer {
   id: string;
@@ -78,6 +79,7 @@ export default function FinanceKhataModal({
   const [gaveSubmitting, setGaveSubmitting] = useState(false);
   const [gavePrincipal, setGavePrincipal] = useState("");
   const [gaveRate, setGaveRate] = useState("2");
+  const [gaveInterestMode, setGaveInterestMode] = useState<"yearly_compound" | "simple">("yearly_compound");
   const [gaveDate, setGaveDate] = useState(getTodayIST());
   const [gaveItemName, setGaveItemName] = useState("");
   const [gaveMetal, setGaveMetal] = useState<"gold" | "silver">("gold");
@@ -196,8 +198,10 @@ export default function FinanceKhataModal({
 
       const itemName = loan.pledgedItems?.[0]?.description || "Gold/Silver Ornament";
       const wt = loan.totalPledgedGrossWeight ? ` (${loan.totalPledgedGrossWeight}g)` : "";
-      const mDate = loan.mortgageDate || loan.createdAt;
+      const mDate = (loan.mortgageDate || loan.createdAt || "").slice(0, 10);
       const mTime = new Date(mDate).getTime();
+      const modeLabel = loan.interestMode === "simple" ? "Simple" : "Yearly";
+      const chMonths = loan.calcEngineDetails?.chargeableMonths;
 
       raw.push({
         id: `fl_${lId}`,
@@ -206,7 +210,11 @@ export default function FinanceKhataModal({
         date: mDate,
         sortTime: isNaN(mTime) ? 0 : mTime,
         title: `Girvi Loan ${loan.loanNumber} • ${itemName}${wt}`,
-        subtitle: `Principal @ ${loan.monthlyRate || 2}%/mo${loan.elapsedDescription ? ` • ${loan.elapsedDescription}` : ""}`,
+        subtitle: `Principal @ ${loan.monthlyRate || 2}%/mo (${modeLabel})${
+          loan.elapsedDescription
+            ? ` • ${loan.elapsedDescription}${chMonths ? ` (${chMonths} mo)` : ""}`
+            : ""
+        }`,
       });
 
       if (totalAccruedInt > 0) {
@@ -214,15 +222,15 @@ export default function FinanceKhataModal({
         raw.push({
           id: `fl_int_${lId}`,
           type: "gave",
-          amountRupees: Math.round(totalAccruedInt),
+          amountRupees: Math.round(totalAccruedInt * 100) / 100,
           date: getTodayIST(),
-          sortTime: nowTime - 1000, // Accrued interest up to today sits just after receipts or at current point
+          sortTime: nowTime - 1000, // Accrued interest up to today sits at today's date
           title: `Interest Accrued (${loan.loanNumber})`,
-          subtitle: `${loan.elapsedDescription || "To date"} @ ${loan.monthlyRate || 2}%/mo${
+          subtitle: `${loan.elapsedDescription || "To date"}${chMonths ? ` (${chMonths} mo)` : ""} @ ${loan.monthlyRate || 2}%/mo (${modeLabel})${
             !isClosed && (loan.accruedInterestRupees || 0) === 0
               ? " • Fully Recovered ✅"
               : !isClosed
-              ? ` • Due: ₹${Math.round(loan.accruedInterestRupees || 0).toLocaleString("en-IN")}`
+              ? ` • Due: ${formatINR(loan.accruedInterestRupees || 0)}`
               : ""
           }`,
         });
@@ -233,7 +241,7 @@ export default function FinanceKhataModal({
       const amt = pay.totalAmountRupees || 0;
       sumPaid += amt;
       const loanNum = pay.loanId?.loanNumber || "Loan";
-      const pDate = pay.paymentDate || pay.createdAt;
+      const pDate = (pay.paymentDate || pay.createdAt || "").slice(0, 10);
       const cTime = pay.createdAt ? new Date(pay.createdAt).getTime() : new Date(pDate).getTime();
 
       raw.push({
@@ -243,36 +251,40 @@ export default function FinanceKhataModal({
         date: pDate,
         sortTime: isNaN(cTime) ? 0 : cTime,
         title: `Receipt ${pay.receiptNumber} (${loanNum})`,
-        subtitle: `व्याज: ₹${Math.round(pay.interestAppliedRupees || 0).toLocaleString("en-IN")} + मुद्दल: ₹${Math.round(
+        subtitle: `व्याज: ${formatINR(pay.interestAppliedRupees || 0)} + मुद्दल: ${formatINR(
           pay.principalAppliedRupees || 0
-        ).toLocaleString("en-IN")} • ${(pay.paymentMethod || "cash").toUpperCase()}`,
+        )} • ${(pay.paymentMethod || "cash").toUpperCase()}`,
       });
     }
 
-    // Chronological order (oldest -> newest) to build accurate running balance
-    raw.sort((a, b) => a.sortTime - b.sortTime);
+    // Chronological order (date first, then timestamp tiebreaker) to match calculateLoanLedger
+    raw.sort((a, b) => {
+      if (a.date !== b.date) return a.date.localeCompare(b.date);
+      return a.sortTime - b.sortTime;
+    });
 
+    const round2 = (n: number) => Math.round(n * 100) / 100;
     let running = 0;
     const chronological: PassbookEntry[] = raw.map((ev) => {
       if (ev.type === "gave") running += ev.amountRupees;
       else running = Math.max(0, running - ev.amountRupees);
       return {
         ...ev,
-        runningBalanceRupees: Math.round(running),
+        runningBalanceRupees: round2(running),
       };
     });
 
-    const totalGave = Math.round(sumOriginalPrin + sumAccruedInt);
-    const totalGot = Math.round(sumPaid);
-    const totalDue = Math.max(0, Math.round(sumRemPrin + sumUnpaidInt));
+    const totalGave = round2(sumOriginalPrin + sumAccruedInt);
+    const totalGot = round2(sumPaid);
+    const totalDue = Math.max(0, round2(sumRemPrin + sumUnpaidInt));
 
     return {
       passbookEntries: [...chronological].reverse(),
       totals: {
-        originalPrincipal: Math.round(sumOriginalPrin),
-        accruedInterest: Math.round(sumAccruedInt),
-        unpaidInterest: Math.round(sumUnpaidInt),
-        remainingPrincipal: Math.round(sumRemPrin),
+        originalPrincipal: round2(sumOriginalPrin),
+        accruedInterest: round2(sumAccruedInt),
+        unpaidInterest: round2(sumUnpaidInt),
+        remainingPrincipal: round2(sumRemPrin),
         totalGave,
         totalGot,
         totalDue,
@@ -381,7 +393,7 @@ export default function FinanceKhataModal({
           mortgageDate: gaveDate || getTodayIST(),
           principalRupees: numPrin,
           monthlyRate: parseFloat(gaveRate) || 2,
-          interestMode: "yearly_compound",
+          interestMode: gaveInterestMode,
           dueDate: gaveDueDate || undefined,
           pledgedItems: [
             {
@@ -407,6 +419,7 @@ export default function FinanceKhataModal({
       setIsGaveOpen(false);
       setGavePrincipal("");
       setGaveRate("2");
+      setGaveInterestMode("yearly_compound");
       setGaveItemName("");
       setGaveWeight("");
       setGaveDueDate("");
@@ -493,7 +506,7 @@ export default function FinanceKhataModal({
     if (!canDeleteLoan && !canDeletePay) return;
 
     const label = `${entry.title} (₹${entry.amountRupees.toLocaleString("en-IN")})`;
-    if (!confirm(`Delete Gold Finance entry "${label}"? Linked balances & Cash Book will be recalculated.`)) return;
+    if (!confirm(`Delete Gold Finance entry "${label}"? It will be saved in Deleted History so you can restore it later, and linked balances will recalculate.`)) return;
 
     try {
       setError(null);
@@ -803,6 +816,7 @@ export default function FinanceKhataModal({
             onClick={() => {
               setGavePrincipal("");
               setGaveRate("2");
+              setGaveInterestMode("yearly_compound");
               setGaveDate(getTodayIST());
               setGaveItemName("");
               setGaveMetal("gold");
@@ -846,40 +860,66 @@ export default function FinanceKhataModal({
             </div>
 
             <form onSubmit={handleGaveSubmit} className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[10px] font-bold text-rose-300 uppercase mb-1">
-                    Principal Amount (मुद्दल ₹) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="1"
-                    required
-                    placeholder="e.g. 15000"
-                    value={gavePrincipal}
-                    onChange={(e) => setGavePrincipal(e.target.value)}
-                    className="w-full rounded-xl border border-rose-500/40 bg-black/60 px-3 py-2 text-sm font-mono font-bold text-rose-300 focus:border-rose-400 focus:outline-none"
-                    autoFocus
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-neutral-300 uppercase mb-1">
-                    Monthly Rate (% / mo) *
-                  </label>
-                  <select
-                    value={gaveRate}
-                    onChange={(e) => setGaveRate(e.target.value)}
-                    className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs font-mono font-bold text-white focus:border-luxury-gold focus:outline-none"
-                  >
-                    <option value="2">2.0% / mo</option>
-                    <option value="1.5">1.5% / mo</option>
-                    <option value="1.75">1.75% / mo</option>
-                    <option value="2.5">2.5% / mo</option>
-                    <option value="3">3.0% / mo</option>
-                  </select>
-                </div>
+              <div>
+                <label className="block text-[10px] font-bold text-rose-300 uppercase mb-1">
+                  Principal Amount (मुद्दल ₹) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  step="any"
+                  required
+                  placeholder="e.g. 15000"
+                  value={gavePrincipal}
+                  onChange={(e) => setGavePrincipal(e.target.value)}
+                  className="w-full rounded-xl border border-rose-500/40 bg-black/60 px-3 py-2 text-sm font-mono font-bold text-rose-300 focus:border-rose-400 focus:outline-none"
+                  autoFocus
+                />
               </div>
+
+              <div className="rounded-xl border border-white/[0.08] bg-black/30 p-3">
+                <InterestControls
+                  compact
+                  rate={gaveRate}
+                  onRateChange={setGaveRate}
+                  interestMode={gaveInterestMode}
+                  onInterestModeChange={setGaveInterestMode}
+                />
+              </div>
+
+              {parseFloat(gavePrincipal) > 0 && parseFloat(gaveRate) > 0 && (() => {
+                const pNum = parseFloat(gavePrincipal);
+                const rNum = parseFloat(gaveRate);
+                const todayStr = getTodayIST();
+                let preview: ReturnType<typeof calculateMortgageInterest> | null = null;
+                try {
+                  if (gaveDate && gaveDate <= todayStr) {
+                    preview = calculateMortgageInterest({
+                      mortgageDate: gaveDate,
+                      principalRupees: pNum,
+                      asOfDate: todayStr,
+                      monthlyRate: rNum,
+                      interestMode: gaveInterestMode,
+                    });
+                  }
+                } catch {
+                  preview = null;
+                }
+                return (
+                  <div className="rounded-xl border border-luxury-gold/30 bg-luxury-gold/5 px-3 py-2 text-[11px] font-mono space-y-1">
+                    <div className="flex justify-between text-amber-200">
+                      <span>Monthly Interest (@ {rNum}%):</span>
+                      <strong>{formatINR((pNum * rNum) / 100)} / mo</strong>
+                    </div>
+                    {preview && preview.chargeableMonths > 0 && (
+                      <div className="flex justify-between text-rose-300 border-t border-white/10 pt-1">
+                        <span>Backdated ({preview.chargeableMonths} mo):</span>
+                        <strong>Due {formatINR(preview.totalDueRupees)}</strong>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">

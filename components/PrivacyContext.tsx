@@ -116,7 +116,12 @@ export function PrivacyProvider({ children }: { children: React.ReactNode }) {
           maximumFractionDigits: options.decimals,
         })}`;
       }
-      return `${prefix}${Math.round(num).toLocaleString("en-IN")}`;
+      const roundedPaise = Math.round(num * 100);
+      const hasFractional = roundedPaise % 100 !== 0;
+      return `${prefix}${(roundedPaise / 100).toLocaleString("en-IN", {
+        minimumFractionDigits: hasFractional ? 2 : 0,
+        maximumFractionDigits: 2,
+      })}`;
     },
     [hideNumbers]
   );

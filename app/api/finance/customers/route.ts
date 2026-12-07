@@ -154,8 +154,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, customer: existingCust, alreadyExisted: true });
     }
 
-    const count = await Customer.countDocuments();
-    const customerId = `SJ-CUST-${(count + 1).toString().padStart(4, "0")}`;
+    let seq = (await Customer.countDocuments()) + 1;
+    let customerId = `SJ-CUST-${seq.toString().padStart(4, "0")}`;
+    while (await Customer.exists({ customerId })) {
+      seq++;
+      customerId = `SJ-CUST-${seq.toString().padStart(4, "0")}`;
+    }
 
     const customer = await Customer.create({
       customerId,

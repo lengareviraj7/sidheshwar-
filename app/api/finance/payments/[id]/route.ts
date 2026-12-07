@@ -5,7 +5,8 @@ import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
 import CashTransaction from "@/models/CashTransaction";
 import AuditLog from "@/models/AuditLog";
-import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
+import DeletedRecord from "@/models/DeletedRecord";
+import { syncLoanFromPayments } from "@/lib/deleted-records";
 
 export const dynamic = "force-dynamic";
 
@@ -17,14 +18,55 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const { id } = params;
 
   try {
-    const payment = await FinancePayment.findById(id);
+    const payment = await FinancePayment.findById(id)
+      .populate("customerId", "fullName mobileNumber customerId address")
+      .populate("loanId", "loanNumber mortgageDate monthlyRate interestMode")
+      .lean();
     if (!payment) {
       return NextResponse.json({ success: false, error: "Payment receipt not found" }, { status: 404 });
     }
 
-    const loan = await FinanceLoan.findById(payment.loanId);
     const receiptNum = payment.receiptNumber;
     const deletedAmtRupees = (payment.totalAmountPaise || 0) / 100;
+    const loanDoc: any = payment.loanId && typeof payment.loanId === "object" ? payment.loanId : null;
+    const custDoc: any = payment.customerId && typeof payment.customerId === "object" ? payment.customerId : null;
+    const loanObjId = loanDoc?._id || payment.loanId;
+    const custObjId = custDoc?._id || payment.customerId;
+
+    const cashTransactions = receiptNum
+      ? await CashTransaction.find({ referenceId: receiptNum }).lean()
+      : [];
+
+    const rawPayment = {
+      ...payment,
+      loanId: loanObjId,
+      customerId: custObjId,
+    };
+
+    const userId = (sessionUser as any).userId || (sessionUser as any).id;
+    await DeletedRecord.create({
+      entityType: "payment",
+      entityId: payment._id.toString(),
+      title: `Receipt ${receiptNum || "Payment"} (${loanDoc?.loanNumber || "Loan"})`,
+      subtitle: `${custDoc?.fullName || "Customer"} • Paid on ${payment.paymentDate} • Interest ₹${(
+        (payment.interestAppliedPaise || 0) / 100
+      ).toLocaleString("en-IN")} + Principal ₹${((payment.principalAppliedPaise || 0) / 100).toLocaleString("en-IN")}`,
+      amountPaise: payment.totalAmountPaise || 0,
+      customerName: custDoc?.fullName,
+      customerPhone: custDoc?.mobileNumber,
+      loanNumber: loanDoc?.loanNumber,
+      receiptNumber: receiptNum,
+      snapshot: {
+        payment: rawPayment,
+        loanSummary: loanDoc,
+        customerSummary: custDoc,
+        cashTransactions,
+      },
+      status: "deleted",
+      deletedBy: userId?.toString(),
+      deletedByName: sessionUser.name,
+      deletedAt: new Date(),
+    });
 
     await FinancePayment.findByIdAndDelete(id);
 
@@ -32,51 +74,22 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
       await CashTransaction.deleteMany({ referenceId: receiptNum });
     }
 
-    if (loan) {
-      const remainingPayments = await FinancePayment.find({ loanId: loan._id })
-        .sort({ paymentDate: 1, createdAt: 1 })
-        .lean();
-
-      const todayIST = getTodayIST();
-      const ledger = calculateLoanLedger({
-        mortgageDate: loan.mortgageDate,
-        originalPrincipalRupees: (loan.originalPrincipalPaise || 0) / 100,
-        asOfDate: todayIST,
-        monthlyRate: loan.monthlyRate || 2,
-        interestMode: loan.interestMode || "yearly_compound",
-        payments: remainingPayments as any[],
-      });
-
-      loan.currentOutstandingPrincipalPaise = ledger.outstandingPrincipalPaise;
-      loan.totalInterestPaidPaise = ledger.totalInterestPaidPaise;
-      loan.totalPrincipalPaidPaise = ledger.totalPrincipalPaidPaise;
-      loan.accruedInterestPaise = ledger.unpaidInterestPaise;
-      loan.totalOutstandingDuePaise = ledger.totalDuePaise;
-      loan.asOfDateLastCalculated = todayIST;
-      if (ledger.outstandingPrincipalPaise === 0 && ledger.unpaidInterestPaise === 0) {
-        loan.status = "closed";
-      } else if (remainingPayments.length > 0) {
-        loan.status = "partially_paid";
-        loan.closedDate = undefined;
-      } else {
-        loan.status = "active";
-        loan.closedDate = undefined;
-      }
-      await loan.save();
+    if (loanObjId) {
+      await syncLoanFromPayments(loanObjId);
     }
 
     await AuditLog.create({
       action: "FINANCE_PAYMENT_DELETED",
       module: "finance",
-      description: `Deleted Girvi payment receipt ${receiptNum} (₹${deletedAmtRupees.toLocaleString("en-IN")}) and recalculated loan balance.`,
-      performedBy: (sessionUser as any).userId || (sessionUser as any).id,
+      description: `Deleted Girvi payment receipt ${receiptNum} (₹${deletedAmtRupees.toLocaleString("en-IN")}) and recalculated loan balance — backed up to Deleted History.`,
+      performedBy: userId,
       performedByName: sessionUser.name,
       timestamp: new Date(),
     });
 
     return NextResponse.json({
       success: true,
-      message: `Receipt ${receiptNum} deleted and loan balances recalculated.`,
+      message: `Receipt ${receiptNum} moved to Deleted History and loan balances recalculated.`,
     });
   } catch (error: any) {
     console.error("DELETE /api/finance/payments/[id] error:", error);

@@ -31,16 +31,23 @@ import {
   CheckCircle2,
   Lock,
   Trash2,
+  ArchiveRestore,
 } from "lucide-react";
 import {
+  addMonthsClamped,
   calculateLoanLedger,
+  calculateMortgageInterest,
+  formatDate,
   getTodayIST,
-  MortgageResult,
   formatINR,
+  parseDate,
 } from "@/lib/mortgage-engine";
 import { TiltCard, AnimatedNumber } from "@/components/Motion";
 import { usePrivacy } from "@/components/PrivacyContext";
 import FinanceKhataModal, { FinanceKhataCustomer } from "@/components/FinanceKhataModal";
+import MortgageCalculatorModal from "@/components/MortgageCalculatorModal";
+import InterestControls from "@/components/InterestControls";
+import DeletedHistoryModal from "@/components/DeletedHistoryModal";
 
 interface Customer {
   id: string;
@@ -82,6 +89,7 @@ interface FinanceLoan {
   totalPrincipalPaidRupees: number;
   totalPaidRupees?: number;
   elapsedDescription?: string;
+  chargeableMonths?: number;
   status: "active" | "partially_paid" | "overdue" | "closed";
   notes?: string;
   createdAt: string;
@@ -118,7 +126,8 @@ function FinanceDashboardContent() {
 
   // Main Right Panel Form: Issue New Loan (from Image 2 sketch)
   const [issuePrincipal, setIssuePrincipal] = useState("");
-  const [issueRate, setIssueRate] = useState<number>(2);
+  const [issueRate, setIssueRate] = useState<string>("2");
+  const [issueInterestMode, setIssueInterestMode] = useState<"yearly_compound" | "simple">("yearly_compound");
   const [issueDate, setIssueDate] = useState(getTodayIST());
   const [issueItemName, setIssueItemName] = useState("");
   const [issueMetal, setIssueMetal] = useState<"gold" | "silver">("gold");
@@ -179,8 +188,16 @@ function FinanceDashboardContent() {
   const silverAccountsCount = customers.filter((c) => matchesCustomerFilter(c, "silver")).length;
   const closedAccountsCount = customers.filter((c) => matchesCustomerFilter(c, "closed")).length;
 
-  // Specific Object Girvi Payment History & Receipts Modal
+  // Specific Object Girvi Payment History & Receipts Modal + Payoff Simulator
   const [viewHistoryLoan, setViewHistoryLoan] = useState<FinanceLoan | null>(null);
+  const [simAsOfDate, setSimAsOfDate] = useState<string>(getTodayIST());
+
+  // Built-in Siddheshwar Mortgage Calculator Modal
+  const [isCalculatorOpen, setIsCalculatorOpen] = useState(false);
+
+  // Deleted History & Backup/Restore Modal
+  const [isDeletedHistoryOpen, setIsDeletedHistoryOpen] = useState(false);
+  const [pendingDeletedCount, setPendingDeletedCount] = useState(0);
 
   // Pure Gold Finance Customer Statement Modal (Strictly isolated from Udhari)
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -233,19 +250,24 @@ function FinanceDashboardContent() {
       setLoading(true);
       setError(null);
 
-      const [loansRes, custRes] = await Promise.all([
+      const [loansRes, custRes, delRes] = await Promise.all([
         fetch("/api/finance/loans"),
         fetch("/api/finance/customers"),
+        fetch("/api/finance/deleted"),
       ]);
 
       const loansData = await loansRes.json();
       const custData = await custRes.json();
+      const delData = await delRes.json().catch(() => null);
 
       if (loansData.success) {
         setLoans(loansData.loans || []);
       }
       if (custData.success) {
         setCustomers(custData.customers || []);
+      }
+      if (delData?.success) {
+        setPendingDeletedCount(delData.pendingDeletedCount || 0);
       }
     } catch (err: any) {
       setError(err.message || "Failed to load finance data");
@@ -381,38 +403,43 @@ function FinanceDashboardContent() {
         payments: payEvents,
       });
       const isClosed = loan.status === "closed";
+      const round2 = (n: number) => Math.round(n * 100) / 100;
       return {
-        originalPrincipal: Math.round(ledger.originalPrincipalRupees),
-        totalInterestAccrued: Math.round(ledger.totalAccruedInterestRupees),
-        totalBill: Math.round(ledger.totalBillRupees),
-        paid: Math.round(ledger.totalPaidRupees),
-        interestPaid: Math.round(ledger.totalInterestPaidRupees),
-        unpaidInterest: isClosed ? 0 : Math.round(ledger.unpaidInterestRupees),
-        remainingPrincipal: isClosed ? 0 : Math.round(ledger.outstandingPrincipalRupees),
-        remainingBalance: isClosed ? 0 : Math.round(ledger.totalDueRupees),
+        originalPrincipal: round2(ledger.originalPrincipalRupees),
+        totalInterestAccrued: round2(ledger.totalAccruedInterestRupees),
+        totalBill: round2(ledger.totalBillRupees),
+        paid: round2(ledger.totalPaidRupees),
+        interestPaid: round2(ledger.totalInterestPaidRupees),
+        unpaidInterest: isClosed ? 0 : round2(ledger.unpaidInterestRupees),
+        remainingPrincipal: isClosed ? 0 : round2(ledger.outstandingPrincipalRupees),
+        remainingBalance: isClosed ? 0 : round2(ledger.totalDueRupees),
         unpaidInterestExact: isClosed ? 0 : ledger.unpaidInterestRupees,
         remainingPrincipalExact: isClosed ? 0 : ledger.outstandingPrincipalRupees,
         totalDueExact: isClosed ? 0 : ledger.totalDueRupees,
         elapsedDesc: ledger.elapsedDescription,
+        chargeableMonths: ledger.chargeableMonths,
+        yearlyBreakdown: ledger.yearlyBreakdown,
       };
     } catch {
-      const orig = Math.round(loan.originalPrincipalRupees || 0);
+      const orig = Math.round((loan.originalPrincipalRupees || 0) * 100) / 100;
       const isClosed = loan.status === "closed";
-      const totalAccrued = Math.round(loan.totalAccruedInterestRupees ?? loan.accruedInterestRupees ?? 0);
-      const paid = Math.round(loan.totalPaidRupees ?? ((loan.totalInterestPaidRupees || 0) + (loan.totalPrincipalPaidRupees || 0)));
+      const totalAccrued = Math.round((loan.totalAccruedInterestRupees ?? loan.accruedInterestRupees ?? 0) * 100) / 100;
+      const paid = Math.round((loan.totalPaidRupees ?? ((loan.totalInterestPaidRupees || 0) + (loan.totalPrincipalPaidRupees || 0))) * 100) / 100;
       return {
         originalPrincipal: orig,
         totalInterestAccrued: totalAccrued,
-        totalBill: Math.round(loan.totalBillRupees ?? (orig + totalAccrued)),
+        totalBill: Math.round((loan.totalBillRupees ?? (orig + totalAccrued)) * 100) / 100,
         paid,
-        interestPaid: Math.round(loan.totalInterestPaidRupees || 0),
-        unpaidInterest: isClosed ? 0 : Math.round(loan.accruedInterestRupees || 0),
-        remainingPrincipal: isClosed ? 0 : Math.round(loan.currentOutstandingPrincipalRupees ?? orig),
-        remainingBalance: isClosed ? 0 : Math.round(loan.totalDueRupees || 0),
+        interestPaid: Math.round((loan.totalInterestPaidRupees || 0) * 100) / 100,
+        unpaidInterest: isClosed ? 0 : Math.round((loan.accruedInterestRupees || 0) * 100) / 100,
+        remainingPrincipal: isClosed ? 0 : Math.round((loan.currentOutstandingPrincipalRupees ?? orig) * 100) / 100,
+        remainingBalance: isClosed ? 0 : Math.round((loan.totalDueRupees || 0) * 100) / 100,
         unpaidInterestExact: isClosed ? 0 : (loan.accruedInterestRupees || 0),
         remainingPrincipalExact: isClosed ? 0 : (loan.currentOutstandingPrincipalRupees ?? orig),
         totalDueExact: isClosed ? 0 : (loan.totalDueRupees || 0),
         elapsedDesc: loan.elapsedDescription || "",
+        chargeableMonths: loan.chargeableMonths ?? 0,
+        yearlyBreakdown: [],
       };
     }
   }, [todayIST]);
@@ -536,6 +563,11 @@ function FinanceDashboardContent() {
       alert("Please enter a valid loan amount.");
       return;
     }
+    const numRate = parseFloat(issueRate);
+    if (isNaN(numRate) || numRate <= 0) {
+      alert("Please enter a valid monthly interest rate greater than 0%.");
+      return;
+    }
 
     try {
       setIsIssuingLoan(true);
@@ -548,8 +580,8 @@ function FinanceDashboardContent() {
           customerId: selectedCustomerId,
           mortgageDate: issueDate || getTodayIST(),
           principalRupees: numPrincipal,
-          monthlyRate: issueRate,
-          interestMode: "yearly_compound",
+          monthlyRate: numRate,
+          interestMode: issueInterestMode,
           dueDate: issuePromiseDate || undefined,
           pledgedItems: [
             {
@@ -573,7 +605,8 @@ function FinanceDashboardContent() {
 
       showToast(`Loan of ₹${numPrincipal.toLocaleString("en-IN")} issued successfully ✅`);
       setIssuePrincipal("");
-      setIssueRate(2);
+      setIssueRate("2");
+      setIssueInterestMode("yearly_compound");
       setIssueItemName("");
       setIssueGrossWeight("");
       setIssuePromiseDate("");
@@ -590,7 +623,7 @@ function FinanceDashboardContent() {
 
   const handleDeleteLoan = async (loan: FinanceLoan) => {
     const id = loan.id || loan._id;
-    if (!confirm(`Delete Girvi loan ${loan.loanNumber} (₹${loan.originalPrincipalRupees.toLocaleString("en-IN")}) and all its payment receipts & Cash Book entries?`)) {
+    if (!confirm(`Delete Girvi loan ${loan.loanNumber} (₹${loan.originalPrincipalRupees.toLocaleString("en-IN")}) and its payment receipts? It will be saved in Deleted History so you can restore it anytime.`)) {
       return;
     }
     try {
@@ -611,7 +644,7 @@ function FinanceDashboardContent() {
 
   const handleDeleteFinanceCustomer = async (cust: Customer) => {
     const cId = (cust.id || cust._id).toString();
-    if (!confirm(`Delete Gold Finance profile for ${cust.fullName} and ALL their Girvi loans/receipts? (Any separate Udhari records will NOT be touched.)`)) {
+    if (!confirm(`Delete Gold Finance profile for ${cust.fullName} and their Girvi loans/receipts? It will be saved in Deleted History so you can restore it anytime.`)) {
       return;
     }
     try {
@@ -629,7 +662,7 @@ function FinanceDashboardContent() {
   };
 
   const handleDeleteReceipt = async (receiptId: string, receiptNum?: string) => {
-    if (!confirm(`Delete receipt ${receiptNum || ""}? Loan principal & interest balances will automatically recalculate.`)) {
+    if (!confirm(`Delete receipt ${receiptNum || ""}? It will be saved in Deleted History so you can restore it anytime, and loan balances will recalculate.`)) {
       return;
     }
     try {
@@ -793,8 +826,31 @@ function FinanceDashboardContent() {
           </h1>
         </div>
 
-        {/* Global Action Status & Excel Report Download */}
+        {/* Global Action Status, Calculator & Excel Report Download */}
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setIsCalculatorOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-amber-400/60 bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-luxury-gold hover:text-black transition shadow-gold-glow cursor-pointer"
+            title="Open Siddheshwar Gold Mortgage Interest Calculator"
+          >
+            <Calculator className="h-4 w-4" />
+            <span>Mortgage Calculator</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsDeletedHistoryOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 py-1.5 text-xs font-bold text-rose-200 hover:bg-rose-600 hover:text-white transition cursor-pointer"
+            title="View Deleted Entries, Download Backups & Restore"
+          >
+            <ArchiveRestore className="h-4 w-4" />
+            <span>Deleted History</span>
+            {pendingDeletedCount > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.2 text-[10px] font-mono font-bold text-white">
+                {pendingDeletedCount}
+              </span>
+            )}
+          </button>
           <a
             href="/api/export/finance-loans"
             download
@@ -1480,7 +1536,10 @@ function FinanceDashboardContent() {
                                   {/* Specific Object Statement / History */}
                                   <button
                                     type="button"
-                                    onClick={() => setViewHistoryLoan(loan)}
+                                    onClick={() => {
+                                      setSimAsOfDate(todayIST);
+                                      setViewHistoryLoan(loan);
+                                    }}
                                     className="rounded-lg border border-white/20 bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white font-bold px-2 py-1 text-[11px] transition"
                                     title="या वस्तूचा हिशोब व पावत्या पहा (View Object Receipts & Statement)"
                                   >
@@ -1657,8 +1716,8 @@ function FinanceDashboardContent() {
                     </div>
                   </div>
 
-                  {/* Row 2: Amt (मुद्दल), Interest/व्याज, Date */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {/* Row 2: Amt (मुद्दल) & Date */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {/* Amt (Principal) */}
                     <div>
                       <label className="block text-xs font-bold uppercase text-amber-300 mb-1">
@@ -1666,7 +1725,7 @@ function FinanceDashboardContent() {
                       </label>
                       <input
                         type="number"
-                        step="1"
+                        step="any"
                         min="1"
                         required
                         placeholder="e.g. 15000"
@@ -1674,26 +1733,6 @@ function FinanceDashboardContent() {
                         onChange={(e) => setIssuePrincipal(e.target.value)}
                         className="w-full rounded-xl border border-amber-500/40 bg-black/60 px-3 py-2 text-sm font-mono font-bold text-amber-300 placeholder:text-neutral-600 focus:border-amber-400 focus:outline-none"
                       />
-                    </div>
-
-                    {/* Interest / व्याज (% / महिना) */}
-                    <div>
-                      <label className="block text-xs font-bold uppercase text-neutral-300 mb-1">
-                        Interest / व्याज (%/mo) *
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <select
-                          value={issueRate.toString()}
-                          onChange={(e) => setIssueRate(parseFloat(e.target.value))}
-                          className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs font-mono font-bold text-white focus:border-luxury-gold focus:outline-none"
-                        >
-                          <option value="2">2.0% / month (Default)</option>
-                          <option value="1.5">1.5% / month</option>
-                          <option value="1.75">1.75% / month</option>
-                          <option value="2.5">2.5% / month</option>
-                          <option value="3">3.0% / month</option>
-                        </select>
-                      </div>
                     </div>
 
                     {/* Date */}
@@ -1709,6 +1748,17 @@ function FinanceDashboardContent() {
                         className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs text-white focus:border-luxury-gold focus:outline-none"
                       />
                     </div>
+                  </div>
+
+                  {/* Row 2b: Monthly Rate (presets + custom) & Interest Method (Yearly Compound / Simple) */}
+                  <div className="rounded-xl border border-white/[0.08] bg-black/30 p-3">
+                    <InterestControls
+                      compact
+                      rate={issueRate}
+                      onRateChange={setIssueRate}
+                      interestMode={issueInterestMode}
+                      onInterestModeChange={setIssueInterestMode}
+                    />
                   </div>
 
                   {/* Row 3: वस्तू (Item Name), Metal Type, वजन gm (Weight), Promise Date */}
@@ -1793,22 +1843,58 @@ function FinanceDashboardContent() {
                     </div>
                   </div>
 
-                  {/* Live Calculation Preview (Concept from Siddheshwar Mortgage Calculator) */}
-                  {parseFloat(issuePrincipal) > 0 && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-luxury-gold/40 bg-gradient-to-r from-amber-950/30 via-luxury-gold/10 to-transparent p-3 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[10px] uppercase font-bold text-luxury-gold-champagne">Monthly Interest:</span>
-                        <span className="font-mono text-sm font-bold text-amber-300">
-                          ₹{Math.round((parseFloat(issuePrincipal) * (issueRate || 2)) / 100).toLocaleString("en-IN")} / month
-                        </span>
-                        <span className="text-[10px] text-neutral-400 font-mono">(@ {issueRate || 2}% / month)</span>
+                  {/* Live Calculation Preview (Siddheshwar Mortgage Calculator Engine) */}
+                  {parseFloat(issuePrincipal) > 0 && parseFloat(issueRate) > 0 && (() => {
+                    const pNum = parseFloat(issuePrincipal);
+                    const rNum = parseFloat(issueRate);
+                    let preview: ReturnType<typeof calculateMortgageInterest> | null = null;
+                    try {
+                      if (issueDate && issueDate <= todayIST) {
+                        preview = calculateMortgageInterest({
+                          mortgageDate: issueDate,
+                          principalRupees: pNum,
+                          asOfDate: todayIST,
+                          monthlyRate: rNum,
+                          interestMode: issueInterestMode,
+                        });
+                      }
+                    } catch {
+                      preview = null;
+                    }
+                    const monthlyInt = Math.round(pNum * rNum) / 100;
+                    return (
+                      <div className="rounded-xl border border-luxury-gold/40 bg-gradient-to-r from-amber-950/30 via-luxury-gold/10 to-transparent p-3 text-xs space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] uppercase font-bold text-luxury-gold-champagne">Monthly Interest:</span>
+                            <span className="font-mono text-sm font-bold text-amber-300">
+                              {formatINR(monthlyInt)} / month
+                            </span>
+                            <span className="text-[10px] text-neutral-400 font-mono">(@ {rNum}% / month)</span>
+                          </div>
+                          <div className="text-[11px] text-neutral-300 flex items-center gap-1 font-mono">
+                            <Sparkles className="h-3.5 w-3.5 text-luxury-gold" />
+                            <span>
+                              {issueInterestMode === "yearly_compound"
+                                ? "Yearly Compound (12-mo rest)"
+                                : "Simple Interest (Principal only)"}
+                            </span>
+                          </div>
+                        </div>
+                        {preview && preview.chargeableMonths > 0 && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px] font-mono">
+                            <span className="text-neutral-300">
+                              Backdated As-Of Today ({preview.elapsedDescription} →{" "}
+                              <strong className="text-amber-300">{preview.chargeableMonths} mo</strong>)
+                            </span>
+                            <span className="text-rose-300 font-bold">
+                              Accrued Interest: {formatINR(preview.interestRupees)} • Total Due: {formatINR(preview.totalDueRupees)}
+                            </span>
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[11px] text-neutral-400 flex items-center gap-1 font-mono">
-                        <Sparkles className="h-3.5 w-3.5 text-luxury-gold" />
-                        <span>Siddheshwar Mortgage Engine (12 mo compounding)</span>
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
 
                   {/* Submit Button */}
                   <div className="flex justify-end pt-2 border-t border-white/[0.08]">
@@ -1935,7 +2021,7 @@ function FinanceDashboardContent() {
                                   </span>
                                 ) : (
                                   <span className="inline-block rounded px-1.5 py-0.2 text-[9px] font-bold uppercase mt-0.5 border bg-amber-500/20 text-amber-300 border-amber-500/40">
-                                    {loan.monthlyRate}% Active
+                                    {loan.monthlyRate}% • {loan.interestMode === "simple" ? "Simple" : "Yearly"}
                                   </span>
                                 )}
                               </td>
@@ -1966,8 +2052,8 @@ function FinanceDashboardContent() {
                                   {maskINR(interest)}
                                 </span>
                                 {elapsedDesc && (
-                                  <span className="text-[9px] font-mono text-neutral-400 block truncate max-w-[130px] ml-auto" title={elapsedDesc}>
-                                    {elapsedDesc}
+                                  <span className="text-[9px] font-mono text-neutral-400 block truncate max-w-[150px] ml-auto" title={elapsedDesc}>
+                                    {elapsedDesc} ({metrics.chargeableMonths} mo)
                                   </span>
                                 )}
                                 {loan.status !== "closed" && metrics.interestPaid > 0 && (
@@ -2048,7 +2134,10 @@ function FinanceDashboardContent() {
                                   {/* Specific Object History & Receipts */}
                                   <button
                                     type="button"
-                                    onClick={() => setViewHistoryLoan(loan)}
+                                    onClick={() => {
+                                      setSimAsOfDate(todayIST);
+                                      setViewHistoryLoan(loan);
+                                    }}
                                     className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500 hover:text-black transition"
                                     title="View Payment Receipts & Ledger for this object"
                                   >
@@ -2343,80 +2432,168 @@ function FinanceDashboardContent() {
       {/* ========================================================
           MODAL: OBJECT-SPECIFIC GIRVI HISTORY & RECEIPTS (तपशील)
           ======================================================== */}
-      {viewHistoryLoan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/85 backdrop-blur-md">
-          <div className="relative w-full max-w-lg rounded-2xl border border-luxury-gold/40 bg-[#16161c] text-white shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
-              <div>
-                <h4 className="font-bold text-sm text-white flex items-center gap-2">
-                  <span>वस्तू कर्ज पावती व इतिहास (Object Loan Statement)</span>
-                </h4>
-                <p className="text-[11px] text-neutral-400 font-mono">
-                  {viewHistoryLoan.loanNumber} • {viewHistoryLoan.pledgedItems?.[0]?.description || "Ornaments"}
-                </p>
-              </div>
-              <button
-                onClick={() => setViewHistoryLoan(null)}
-                className="text-neutral-400 hover:text-white transition p-1"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      {viewHistoryLoan && (() => {
+        const simMetrics = getLoanDisplayMetrics(viewHistoryLoan, simAsOfDate || todayIST);
+        const shiftLoanSimDate = (monthsAhead: number | null) => {
+          if (monthsAhead === null) {
+            setSimAsOfDate(todayIST);
+            return;
+          }
+          try {
+            const base = parseDate(viewHistoryLoan.mortgageDate || todayIST);
+            setSimAsOfDate(formatDate(addMonthsClamped(base, monthsAhead)));
+          } catch {
+            setSimAsOfDate(todayIST);
+          }
+        };
 
-            {/* Object Specs Banner */}
-            <div className="rounded-xl border border-white/10 bg-black/40 p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-center">
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">वस्तू / धातू</span>
-                <span className="text-xs font-bold text-white truncate block">
-                  {viewHistoryLoan.pledgedItems?.[0]?.description || "Ornaments"}
-                </span>
-                <span className="text-[10px] text-neutral-400">
-                  {viewHistoryLoan.pledgedItems?.[0]?.metalType === "gold" ? "🪙 Gold 22K" : "🥈 Silver 925"}
-                </span>
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/85 backdrop-blur-md">
+            <div className="relative w-full max-w-xl rounded-2xl border border-luxury-gold/40 bg-[#16161c] text-white shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between border-b border-white/[0.08] pb-3">
+                <div>
+                  <h4 className="font-bold text-sm text-white flex items-center gap-2">
+                    <span>वस्तू कर्ज पावती व इतिहास (Object Loan Statement)</span>
+                  </h4>
+                  <p className="text-[11px] text-neutral-400 font-mono">
+                    {viewHistoryLoan.loanNumber} • {viewHistoryLoan.pledgedItems?.[0]?.description || "Ornaments"} •{" "}
+                    {viewHistoryLoan.interestMode === "simple" ? "Simple Interest" : "Yearly Compound"}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setViewHistoryLoan(null)}
+                  className="text-neutral-400 hover:text-white transition p-1"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">वजन (Weight)</span>
-                <span className="text-xs font-bold text-amber-300">
-                  {maskWeight(viewHistoryLoan.totalPledgedGrossWeight, 3, "g")}
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">व्याज दर (Rate)</span>
-                <span className="text-xs font-bold text-luxury-gold">
-                  {viewHistoryLoan.monthlyRate}% / mo
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">कर्ज तारीख</span>
-                <span className="text-xs font-bold text-neutral-300">
-                  {viewHistoryLoan.mortgageDate}
-                </span>
-              </div>
-            </div>
 
-            {/* Balances */}
-            <div className="grid grid-cols-3 gap-2 p-3 rounded-xl border border-luxury-gold/20 bg-luxury-gold/5 text-center font-mono">
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">सुरुवातीची मुद्दल</span>
-                <span className="text-xs font-bold text-neutral-300">
-                  {maskINR(viewHistoryLoan.originalPrincipalRupees)}
-                </span>
+              {/* Object Specs Banner */}
+              <div className="rounded-xl border border-white/10 bg-black/40 p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-center">
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">वस्तू / धातू</span>
+                  <span className="text-xs font-bold text-white truncate block">
+                    {viewHistoryLoan.pledgedItems?.[0]?.description || "Ornaments"}
+                  </span>
+                  <span className="text-[10px] text-neutral-400">
+                    {viewHistoryLoan.pledgedItems?.[0]?.metalType === "gold" ? "🪙 Gold 22K" : "🥈 Silver 925"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">वजन (Weight)</span>
+                  <span className="text-xs font-bold text-amber-300">
+                    {maskWeight(viewHistoryLoan.totalPledgedGrossWeight, 3, "g")}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">व्याज दर (Rate)</span>
+                  <span className="text-xs font-bold text-luxury-gold">
+                    {viewHistoryLoan.monthlyRate}% / mo
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">कर्ज तारीख</span>
+                  <span className="text-xs font-bold text-neutral-300">
+                    {viewHistoryLoan.mortgageDate}
+                  </span>
+                </div>
               </div>
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">चालू मुद्दल बाकी</span>
-                <span className="text-xs font-bold text-amber-300">
-                  {maskINR(viewHistoryLoan.currentOutstandingPrincipalRupees ?? viewHistoryLoan.originalPrincipalRupees)}
-                </span>
-              </div>
-              <div>
-                <span className="text-[10px] text-neutral-400 uppercase block font-bold">चालू व्याज बाकी</span>
-                <span className="text-xs font-bold text-rose-400">
-                  {maskINR(viewHistoryLoan.accruedInterestRupees || 0)}
-                </span>
-              </div>
-            </div>
 
-            {/* Payment Receipts on THIS loan */}
+              {/* Payoff Date Simulator (from Siddheshwar Calculator) */}
+              <div className="rounded-xl border border-white/10 bg-black/35 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-luxury-gold-champagne">
+                    As-Of / Payoff Simulator ({simMetrics.elapsedDesc} • {simMetrics.chargeableMonths} mo)
+                  </span>
+                  <input
+                    type="date"
+                    min={viewHistoryLoan.mortgageDate}
+                    value={simAsOfDate}
+                    onChange={(e) => setSimAsOfDate(e.target.value)}
+                    className="rounded-lg border border-amber-500/30 bg-black/60 px-2 py-1 text-[11px] font-mono text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => shiftLoanSimDate(null)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition ${
+                      simAsOfDate === todayIST
+                        ? "bg-luxury-gold/25 border-luxury-gold text-luxury-gold-bright"
+                        : "bg-white/5 border-white/10 text-neutral-300 hover:bg-white/10"
+                    }`}
+                  >
+                    Today
+                  </button>
+                  {[6, 13, 25].map((mo) => (
+                    <button
+                      key={mo}
+                      type="button"
+                      onClick={() => shiftLoanSimDate(mo)}
+                      className="px-2 py-0.5 rounded-md text-[10px] font-bold border bg-white/5 border-white/10 text-neutral-300 hover:bg-white/10 transition"
+                    >
+                      +{mo} mo from Loan
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Balances */}
+              <div className="grid grid-cols-3 gap-2 p-3 rounded-xl border border-luxury-gold/20 bg-luxury-gold/5 text-center font-mono">
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">सुरुवातीची मुद्दल</span>
+                  <span className="text-xs font-bold text-neutral-300">
+                    {maskINR(simMetrics.originalPrincipal)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">चालू मुद्दल बाकी</span>
+                  <span className="text-xs font-bold text-amber-300">
+                    {maskINR(simMetrics.remainingPrincipal)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-neutral-400 uppercase block font-bold">चालू व्याज बाकी</span>
+                  <span className="text-xs font-bold text-rose-400">
+                    {maskINR(simMetrics.unpaidInterest)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Year-by-Year Compounding Breakdown */}
+              {simMetrics.yearlyBreakdown && simMetrics.yearlyBreakdown.length > 0 && (
+                <div className="space-y-1.5">
+                  <h5 className="text-[10px] font-bold uppercase tracking-wider text-luxury-gold-champagne">
+                    Year-by-Year Interest Breakdown ({simMetrics.chargeableMonths} Chargeable Months)
+                  </h5>
+                  <div className="overflow-x-auto rounded-xl border border-white/10 bg-black/40">
+                    <table className="w-full text-left text-[11px] font-mono">
+                      <thead className="bg-white/[0.04] text-neutral-400 uppercase text-[10px]">
+                        <tr>
+                          <th className="px-2.5 py-1.5">Year</th>
+                          <th className="px-2.5 py-1.5 text-right">Months</th>
+                          <th className="px-2.5 py-1.5 text-right">Start Capital</th>
+                          <th className="px-2.5 py-1.5 text-right text-rose-300">Interest</th>
+                          <th className="px-2.5 py-1.5 text-right text-amber-300">End Capital</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06]">
+                        {simMetrics.yearlyBreakdown.map((yr: any) => (
+                          <tr key={yr.year}>
+                            <td className="px-2.5 py-1.5 font-bold text-white">Year {yr.year}</td>
+                            <td className="px-2.5 py-1.5 text-right text-neutral-300">{yr.months} mo</td>
+                            <td className="px-2.5 py-1.5 text-right text-neutral-200">{maskINR(yr.startingPrincipalRupees)}</td>
+                            <td className="px-2.5 py-1.5 text-right text-rose-300">{maskINR(yr.interestRupees)}</td>
+                            <td className="px-2.5 py-1.5 text-right font-bold text-amber-300">{maskINR(yr.endingAmountRupees)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Payment Receipts on THIS loan */}
             <div className="space-y-2">
               <h5 className="text-xs font-bold uppercase tracking-wider text-neutral-300 flex items-center justify-between">
                 <span>या वस्तूवर जमा पावत्या (Receipts for this object)</span>
@@ -2471,24 +2648,25 @@ function FinanceDashboardContent() {
               )}
             </div>
 
-            {/* Direct Jama Kara CTA */}
-            {viewHistoryLoan.status !== "closed" && (
-              <button
-                type="button"
-                onClick={() => {
-                  const target = viewHistoryLoan;
-                  setViewHistoryLoan(null);
-                  openPayModal(target);
-                }}
-                className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 py-2.5 text-xs font-bold text-white hover:brightness-105 active:scale-95 transition shadow-lg shadow-emerald-950/50"
-              >
-                <span>💵</span>
-                <span>या वस्तूवर जमा करा (Pay Due for this Object)</span>
-              </button>
-            )}
+              {/* Direct Jama Kara CTA */}
+              {viewHistoryLoan.status !== "closed" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewHistoryLoan;
+                    setViewHistoryLoan(null);
+                    openPayModal(target);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 py-2.5 text-xs font-bold text-white hover:brightness-105 active:scale-95 transition shadow-lg shadow-emerald-950/50"
+                >
+                  <span>💵</span>
+                  <span>या वस्तूवर जमा करा (Pay Due for this Object)</span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================
           MODAL: PRINTABLE MORTGAGE VOUCHER / RECEIPT (गहाण पावती)
@@ -2527,7 +2705,9 @@ function FinanceDashboardContent() {
                 </div>
                 <div className="text-right">
                   <p className="text-[10px] text-neutral-500 uppercase font-bold">व्याज दर (Monthly Rate)</p>
-                  <p className="font-mono font-bold text-sm text-rose-600">{printLoan.monthlyRate}% प्रति महा</p>
+                  <p className="font-mono font-bold text-sm text-rose-600">
+                    {printLoan.monthlyRate}% प्रति महा ({printLoan.interestMode === "simple" ? "Simple" : "Yearly Compound"})
+                  </p>
                   <p className="text-[11px] text-neutral-600 mt-1">
                     मुदत तारीख: {printLoan.dueDate || "N/A"}
                   </p>
@@ -2605,6 +2785,31 @@ function FinanceDashboardContent() {
           onDataChanged={fetchData}
         />
       )}
+
+      {/* ========================================================
+          MODAL: BUILT-IN SIDDHESHWAR GOLD MORTGAGE CALCULATOR
+          ======================================================== */}
+      <MortgageCalculatorModal
+        isOpen={isCalculatorOpen}
+        onClose={() => setIsCalculatorOpen(false)}
+        onApplyToNewLoan={({ mortgageDate, principalRupees, monthlyRate, interestMode }) => {
+          setIssueDate(mortgageDate);
+          setIssuePrincipal(principalRupees);
+          setIssueRate(monthlyRate);
+          setIssueInterestMode(interestMode);
+          if (tab !== "all") setTab("all");
+          showToast("Applied calculator terms to Issue Loan form ✅");
+        }}
+      />
+
+      {/* ========================================================
+          MODAL: DELETED ENTRY HISTORY & BACKUP / RESTORE
+          ======================================================== */}
+      <DeletedHistoryModal
+        isOpen={isDeletedHistoryOpen}
+        onClose={() => setIsDeletedHistoryOpen(false)}
+        onRestored={fetchData}
+      />
     </div>
   );
 }

@@ -191,15 +191,19 @@ export async function POST(req: NextRequest) {
 
     const mDate = (mortgageDate || getTodayIST()).trim();
 
-    // Auto-generate loan number
+    // Auto-generate unique loan number
     const currentYear = new Date().getFullYear();
-    const countThisYear = await FinanceLoan.countDocuments({
+    let seq = (await FinanceLoan.countDocuments({
       createdAt: {
         $gte: new Date(`${currentYear}-01-01`),
         $lte: new Date(`${currentYear}-12-31T23:59:59.999Z`),
       },
-    });
-    const loanNumber = `SJ-LN-${currentYear}-${(countThisYear + 1).toString().padStart(4, "0")}`;
+    })) + 1;
+    let loanNumber = `SJ-LN-${currentYear}-${seq.toString().padStart(4, "0")}`;
+    while (await FinanceLoan.exists({ loanNumber })) {
+      seq++;
+      loanNumber = `SJ-LN-${currentYear}-${seq.toString().padStart(4, "0")}`;
+    }
 
     // Process pledged items (strictly stored in this loan record)
     let totalGross = 0;
@@ -221,13 +225,23 @@ export async function POST(req: NextRequest) {
     });
 
     const principalPaise = Math.round(numPrincipal * 100);
+    const todayIST = getTodayIST();
+    const initialLedger = calculateLoanLedger({
+      mortgageDate: mDate,
+      originalPrincipalRupees: numPrincipal,
+      asOfDate: mDate > todayIST ? mDate : todayIST,
+      monthlyRate: numRate,
+      interestMode,
+      payments: [],
+    });
 
     const loan = await FinanceLoan.create({
       loanNumber,
       customerId: customer._id,
       mortgageDate: mDate,
+      asOfDateLastCalculated: mDate > todayIST ? mDate : todayIST,
       originalPrincipalPaise: principalPaise,
-      currentOutstandingPrincipalPaise: principalPaise,
+      currentOutstandingPrincipalPaise: initialLedger.outstandingPrincipalPaise,
       monthlyRate: numRate,
       interestMode,
       dueDate: dueDate?.trim() || undefined,
@@ -236,8 +250,8 @@ export async function POST(req: NextRequest) {
       totalPledgedNetWeight: Number(totalNet.toFixed(3)),
       totalInterestPaidPaise: 0,
       totalPrincipalPaidPaise: 0,
-      accruedInterestPaise: 0,
-      totalOutstandingDuePaise: principalPaise,
+      accruedInterestPaise: initialLedger.unpaidInterestPaise,
+      totalOutstandingDuePaise: initialLedger.totalDuePaise,
       status: "active",
       notes: notes?.trim(),
     });
@@ -245,13 +259,14 @@ export async function POST(req: NextRequest) {
     // Auto-record in Cash Counter Book (Rojmel Kharch - Loan Disbursement)
     if (disburseCash) {
       try {
+        const cashDate = mDate === todayIST ? new Date() : new Date(`${mDate}T12:00:00.000+05:30`);
         await CashTransaction.create({
           transactionType: "debit",
           category: "loan_disbursement",
           amountPaise: principalPaise,
           purpose: `Gold Loan Cash Disbursed: ${customer.fullName} [${loan.loanNumber}]`,
           referenceId: loan.loanNumber,
-          date: new Date(mDate),
+          date: cashDate,
           notes: notes?.trim() || `Disbursed for loan ${loan.loanNumber} (${numRate}%/mo)`,
         });
       } catch (cashErr) {

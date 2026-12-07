@@ -6,6 +6,7 @@ import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
 import CashTransaction from "@/models/CashTransaction";
 import AuditLog from "@/models/AuditLog";
+import DeletedRecord from "@/models/DeletedRecord";
 import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -138,7 +139,7 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const { id } = params;
 
   try {
-    const customer = await Customer.findById(id);
+    const customer = await Customer.findById(id).lean();
     if (!customer) {
       return NextResponse.json({ success: false, error: "Customer not found" }, { status: 404 });
     }
@@ -154,6 +155,35 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
       ...payments.map((p: any) => p.receiptNumber),
     ].filter(Boolean);
 
+    const cashTransactions =
+      refs.length > 0 ? await CashTransaction.find({ referenceId: { $in: refs } }).lean() : [];
+
+    const totalPrincipalPaise = loans.reduce(
+      (sum: number, l: any) => sum + (l.originalPrincipalPaise || 0),
+      0
+    );
+
+    const userId = (sessionUser as any).userId || (sessionUser as any).id;
+    await DeletedRecord.create({
+      entityType: "customer",
+      entityId: customer._id.toString(),
+      title: `${customer.fullName} (${customer.customerId})`,
+      subtitle: `📞 ${customer.mobileNumber} • ${loans.length} loan(s), ${payments.length} receipt(s)`,
+      amountPaise: totalPrincipalPaise,
+      customerName: customer.fullName,
+      customerPhone: customer.mobileNumber,
+      snapshot: {
+        customer,
+        loans,
+        payments,
+        cashTransactions,
+      },
+      status: "deleted",
+      deletedBy: userId?.toString(),
+      deletedByName: sessionUser.name,
+      deletedAt: new Date(),
+    });
+
     if (loanIds.length > 0 || payments.length > 0) {
       await FinancePayment.deleteMany({ $or: [{ customerId: id }, { loanId: { $in: loanIds } }] });
       await FinanceLoan.deleteMany({ customerId: id });
@@ -167,15 +197,15 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     await AuditLog.create({
       action: "FINANCE_CUSTOMER_DELETED",
       module: "finance",
-      description: `Deleted Gold Finance profile for ${customer.fullName} (${loans.length} loan(s), ${payments.length} receipt(s)).`,
-      performedBy: (sessionUser as any).userId || (sessionUser as any).id,
+      description: `Deleted Gold Finance profile for ${customer.fullName} (${loans.length} loan(s), ${payments.length} receipt(s)) — backed up to Deleted History.`,
+      performedBy: userId,
       performedByName: sessionUser.name,
       timestamp: new Date(),
     });
 
     return NextResponse.json({
       success: true,
-      message: `Gold Finance profile and ${loans.length} loan(s) removed for ${customer.fullName}.`,
+      message: `Gold Finance profile and ${loans.length} loan(s) moved to Deleted History for ${customer.fullName}.`,
     });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });

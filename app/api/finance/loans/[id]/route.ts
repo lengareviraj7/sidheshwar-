@@ -5,6 +5,7 @@ import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
 import CashTransaction from "@/models/CashTransaction";
 import AuditLog from "@/models/AuditLog";
+import DeletedRecord from "@/models/DeletedRecord";
 import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
 
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
@@ -86,7 +87,9 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
   const { id } = params;
 
   try {
-    const loan = await FinanceLoan.findById(id);
+    const loan = await FinanceLoan.findById(id)
+      .populate("customerId", "fullName mobileNumber customerId address")
+      .lean();
     if (!loan) {
       return NextResponse.json({ success: false, error: "Loan not found" }, { status: 404 });
     }
@@ -97,6 +100,40 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
       ...payments.map((p: any) => p.receiptNumber).filter(Boolean),
     ];
 
+    const cashTransactions =
+      refs.length > 0 ? await CashTransaction.find({ referenceId: { $in: refs } }).lean() : [];
+
+    const custDoc: any = loan.customerId && typeof loan.customerId === "object" ? loan.customerId : null;
+    const rawLoan = {
+      ...loan,
+      customerId: custDoc?._id || loan.customerId,
+    };
+    const itemDesc = loan.pledgedItems?.[0]?.description || "Gold/Silver Ornament";
+    const userId = (sessionUser as any).userId || (sessionUser as any).id;
+
+    await DeletedRecord.create({
+      entityType: "loan",
+      entityId: loan._id.toString(),
+      title: `${loan.loanNumber} • ${itemDesc}`,
+      subtitle: `${custDoc?.fullName || "Customer"} • ${loan.monthlyRate}%/mo (${
+        loan.interestMode === "simple" ? "Simple" : "Yearly"
+      }) • Date: ${loan.mortgageDate} • ${payments.length} receipt(s)`,
+      amountPaise: loan.originalPrincipalPaise || 0,
+      customerName: custDoc?.fullName,
+      customerPhone: custDoc?.mobileNumber,
+      loanNumber: loan.loanNumber,
+      snapshot: {
+        loan: rawLoan,
+        customerSummary: custDoc,
+        payments,
+        cashTransactions,
+      },
+      status: "deleted",
+      deletedBy: userId?.toString(),
+      deletedByName: sessionUser.name,
+      deletedAt: new Date(),
+    });
+
     await FinancePayment.deleteMany({ loanId: id });
     if (refs.length > 0) {
       await CashTransaction.deleteMany({ referenceId: { $in: refs } });
@@ -106,15 +143,15 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
     await AuditLog.create({
       action: "LOAN_DELETED",
       module: "finance",
-      description: `Deleted Girvi Loan ${loan.loanNumber} (₹${((loan.originalPrincipalPaise || 0) / 100).toLocaleString("en-IN")}) and ${payments.length} receipt(s).`,
-      performedBy: (sessionUser as any).userId || (sessionUser as any).id,
+      description: `Deleted Girvi Loan ${loan.loanNumber} (₹${((loan.originalPrincipalPaise || 0) / 100).toLocaleString("en-IN")}) and ${payments.length} receipt(s) — backed up to Deleted History.`,
+      performedBy: userId,
       performedByName: sessionUser.name,
       timestamp: new Date(),
     });
 
     return NextResponse.json({
       success: true,
-      message: `Loan ${loan.loanNumber} and its ${payments.length} receipt(s) deleted cleanly.`,
+      message: `Loan ${loan.loanNumber} and its ${payments.length} receipt(s) moved to Deleted History.`,
     });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
