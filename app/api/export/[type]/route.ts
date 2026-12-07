@@ -1,0 +1,178 @@
+import { NextRequest, NextResponse } from "next/server";
+import { authenticateRequest, unauthorizedResponse } from "@/lib/api-auth";
+import connectToDatabase from "@/lib/mongodb";
+import FinanceLoan from "@/models/FinanceLoan";
+import FinancePayment from "@/models/FinancePayment";
+import AppSettings from "@/models/AppSettings";
+import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
+import * as XLSX from "xlsx";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(req: NextRequest, { params }: { params: { type: string } }) {
+  const sessionUser = await authenticateRequest(req);
+  if (!sessionUser) return unauthorizedResponse();
+
+  await connectToDatabase();
+  const { type } = params;
+  const { searchParams } = new URL(req.url);
+  const format = searchParams.get("format") || "xlsx";
+
+  const todayStr = getTodayIST();
+  let sheetName = "Report";
+  let filename = `sidheshwar_${type}_${todayStr}.xlsx`;
+  let rows: any[] = [];
+
+  try {
+    if (type === "finance-loans") {
+      sheetName = "Gold Finance Portfolio";
+      filename = `sidheshwar_gold_finance_loans_${todayStr}.xlsx`;
+
+      const loans = await FinanceLoan.find()
+        .populate("customerId", "fullName mobileNumber customerId")
+        .sort({ createdAt: -1 })
+        .lean();
+
+      const loanIds = loans.map((l: any) => l._id);
+      const loanPays = await FinancePayment.find({ loanId: { $in: loanIds } })
+        .sort({ paymentDate: 1, createdAt: 1 })
+        .lean();
+      const payMap = new Map<string, any[]>();
+      for (const p of loanPays) {
+        const k = (p as any).loanId.toString();
+        if (!payMap.has(k)) payMap.set(k, []);
+        payMap.get(k)!.push(p);
+      }
+
+      rows = loans.map((l: any) => {
+        const c = l.customerId as any;
+        const ledger = calculateLoanLedger({
+          mortgageDate: l.mortgageDate,
+          originalPrincipalRupees: (l.originalPrincipalPaise || 0) / 100,
+          asOfDate: todayStr,
+          monthlyRate: l.monthlyRate || 2,
+          interestMode: l.interestMode || "yearly_compound",
+          payments: payMap.get(l._id.toString()) || [],
+        });
+        const isClosed = l.status === "closed";
+
+        return {
+          "Loan No": l.loanNumber || "",
+          "Customer ID": c?.customerId || "",
+          "Customer Name": c?.fullName || "",
+          "Mobile": c?.mobileNumber || "",
+          "Mortgage Date": l.mortgageDate || "",
+          "Due Date": l.dueDate || "",
+          "Pledged Net Wt (g)": l.totalPledgedNetWeight || 0,
+          "Monthly Rate (%)": l.monthlyRate || 0,
+          "Interest Mode": (l.interestMode || "simple").toUpperCase(),
+          "Original Principal (INR)": ledger.originalPrincipalRupees,
+          "Total Interest Accrued (INR)": ledger.totalAccruedInterestRupees,
+          "Outstanding Principal (INR)": isClosed ? 0 : ledger.outstandingPrincipalRupees,
+          "Unpaid Interest (INR)": isClosed ? 0 : ledger.unpaidInterestRupees,
+          "Total Due (INR)": isClosed ? 0 : ledger.totalDueRupees,
+          "Total Repaid (INR)": ledger.totalPaidRupees,
+          "Loan Status": (l.status || "active").toUpperCase(),
+        };
+      });
+    } else if (type === "finance-payments") {
+      sheetName = "Finance Receipts";
+      filename = `sidheshwar_finance_payments_${todayStr}.xlsx`;
+
+      const payments = await FinancePayment.find()
+        .populate("customerId", "fullName mobileNumber customerId")
+        .populate("loanId", "loanNumber")
+        .sort({ paymentDate: -1, createdAt: -1 })
+        .lean();
+
+      rows = payments.map((p: any) => {
+        const c = p.customerId as any;
+        const l = p.loanId as any;
+        return {
+          "Receipt No": p.receiptNumber || "",
+          "Loan No": l?.loanNumber || "",
+          "Customer Name": c?.fullName || "",
+          "Mobile": c?.mobileNumber || "",
+          "Payment Date": p.paymentDate || "",
+          "Total Amount Paid (INR)": (p.totalAmountPaise || 0) / 100,
+          "Applied to Principal (INR)": (p.principalAppliedPaise || 0) / 100,
+          "Applied to Interest (INR)": (p.interestAppliedPaise || 0) / 100,
+          "Remaining Principal (INR)": (p.newOutstandingPrincipalPaise || 0) / 100,
+          "Payment Method": (p.paymentMethod || "Cash").toUpperCase(),
+          "Reference ID": p.referenceTransactionId || "-",
+          "Notes": p.notes || "-",
+        };
+      });
+    } else {
+      return NextResponse.json({ success: false, error: "Invalid export type" }, { status: 400 });
+    }
+
+    // Mask numeric/amount/weight columns if Privacy Hide Numbers Mode is active
+    const appSettings = await AppSettings.findOne().lean();
+    if (appSettings?.hideNumbersMode && rows.length > 0) {
+      rows = rows.map((row) => {
+        const masked: Record<string, any> = {};
+        for (const [key, val] of Object.entries(row)) {
+          if (
+            typeof val === "number" ||
+            key.includes("%") ||
+            key.includes("(INR)") ||
+            key.includes("(g)") ||
+            key.includes("(pcs)")
+          ) {
+            masked[key] = "****";
+          } else {
+            masked[key] = val;
+          }
+        }
+        return masked;
+      });
+    }
+
+    // Build Excel Workbook using SheetJS
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Status: "No records found" }]);
+
+    // Auto-fit column widths
+    if (rows.length > 0) {
+      const keys = Object.keys(rows[0]);
+      ws["!cols"] = keys.map((key) => {
+        let maxLen = key.length;
+        for (const row of rows) {
+          const val = row[key];
+          if (val !== null && val !== undefined) {
+            maxLen = Math.max(maxLen, String(val).length);
+          }
+        }
+        return { wch: Math.min(Math.max(maxLen + 3, 14), 45) };
+      });
+    }
+
+    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+
+    if (format === "csv") {
+      const csvData = "\uFEFF" + XLSX.utils.sheet_to_csv(ws);
+      return new NextResponse(csvData, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${filename.replace(".xlsx", ".csv")}"`,
+        },
+      });
+    }
+
+    // Default: Native .xlsx Binary Excel
+    const excelBuffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+
+    return new NextResponse(excelBuffer, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="${filename}"`,
+      },
+    });
+  } catch (error: any) {
+    console.error("Export error:", error);
+    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+  }
+}
