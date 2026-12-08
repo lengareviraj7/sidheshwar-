@@ -32,6 +32,7 @@ import {
   Lock,
   Trash2,
   ArchiveRestore,
+  TrendingUp,
 } from "lucide-react";
 import {
   addMonthsClamped,
@@ -48,6 +49,8 @@ import FinanceKhataModal, { FinanceKhataCustomer } from "@/components/FinanceKha
 import MortgageCalculatorModal from "@/components/MortgageCalculatorModal";
 import InterestControls from "@/components/InterestControls";
 import DeletedHistoryModal from "@/components/DeletedHistoryModal";
+import ProfitBreakdownModal from "@/components/ProfitBreakdownModal";
+import { computePortfolioProfitSummary } from "@/lib/profit-summary";
 
 interface Customer {
   id: string;
@@ -198,6 +201,9 @@ function FinanceDashboardContent() {
   // Deleted History & Backup/Restore Modal
   const [isDeletedHistoryOpen, setIsDeletedHistoryOpen] = useState(false);
   const [pendingDeletedCount, setPendingDeletedCount] = useState(0);
+
+  // Total Interest & Profit Breakdown Modal
+  const [isProfitModalOpen, setIsProfitModalOpen] = useState(false);
 
   // Pure Gold Finance Customer Statement Modal (Strictly isolated from Udhari)
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -448,13 +454,28 @@ function FinanceDashboardContent() {
     return activeLoans.filter((l) => Math.abs(l.monthlyRate - rate) < 0.05).length;
   };
 
+  const profitSummary = useMemo(
+    () => computePortfolioProfitSummary(loans, customers, todayIST),
+    [loans, customers, todayIST]
+  );
+
+  const getRateProfit = (rate: number) => {
+    return profitSummary.profitByRate[rate.toFixed(2)] || 0;
+  };
+
   const rateCards = [
-    { label: "Total Cash Financed", amount: totalCashFinanced, count: activeLoans.length, highlight: true },
-    { label: "2% Finance Cash", rate: 2.0, amount: getRateTotal(2.0), count: getRateCount(2.0) },
-    { label: "2.5% Finance Cash", rate: 2.5, amount: getRateTotal(2.5), count: getRateCount(2.5) },
-    { label: "3% Finance Cash", rate: 3.0, amount: getRateTotal(3.0), count: getRateCount(3.0) },
-    { label: "1.5% Cash", rate: 1.5, amount: getRateTotal(1.5), count: getRateCount(1.5) },
-    { label: "1.75% Cash", rate: 1.75, amount: getRateTotal(1.75), count: getRateCount(1.75) },
+    {
+      label: "Total Cash Financed",
+      amount: totalCashFinanced,
+      profit: profitSummary.totalInterestProfitRupees,
+      count: activeLoans.length,
+      highlight: true,
+    },
+    { label: "2% Finance Cash", rate: 2.0, amount: getRateTotal(2.0), profit: getRateProfit(2.0), count: getRateCount(2.0) },
+    { label: "2.5% Finance Cash", rate: 2.5, amount: getRateTotal(2.5), profit: getRateProfit(2.5), count: getRateCount(2.5) },
+    { label: "3% Finance Cash", rate: 3.0, amount: getRateTotal(3.0), profit: getRateProfit(3.0), count: getRateCount(3.0) },
+    { label: "1.5% Cash", rate: 1.5, amount: getRateTotal(1.5), profit: getRateProfit(1.5), count: getRateCount(1.5) },
+    { label: "1.75% Cash", rate: 1.75, amount: getRateTotal(1.75), profit: getRateProfit(1.75), count: getRateCount(1.75) },
   ];
 
   const filteredCustomers = customers.filter((cust) => {
@@ -874,6 +895,77 @@ function FinanceDashboardContent() {
         </div>
       )}
 
+      {/* ── TOTAL INTEREST & PROFIT SUMMARY STRIP (ALL CUSTOMERS) ── */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setIsProfitModalOpen(true)}
+          className="text-left rounded-2xl p-3.5 border border-emerald-500/45 bg-gradient-to-br from-emerald-500/20 via-emerald-500/10 to-transparent hover:border-emerald-400 transition shadow-lg shadow-emerald-950/30 cursor-pointer"
+          title="Click to see customer-by-customer profit breakdown"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <TrendingUp className="h-3.5 w-3.5" />
+              <span>Total Interest Profit</span>
+            </span>
+            <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">
+              All Cust →
+            </span>
+          </div>
+          <p className="font-mono text-lg sm:text-xl font-bold text-white mt-1.5 truncate">
+            {maskINR(profitSummary.totalInterestProfitRupees)}
+          </p>
+          <p className="text-[10px] text-neutral-300 mt-0.5 truncate">
+            एकूण व्याज नफा • {maskCount(profitSummary.customerRows.length)} customer(s)
+          </p>
+        </button>
+
+        <div className="rounded-2xl p-3.5 border border-white/[0.08] bg-luxury-graphite/75">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+              Collected Profit (जमा व्याज)
+            </span>
+            <span className="text-[9px] font-mono text-emerald-400">In Hand</span>
+          </div>
+          <p className="font-mono text-lg sm:text-xl font-bold text-emerald-300 mt-1.5 truncate">
+            {maskINR(profitSummary.realizedInterestRupees)}
+          </p>
+          <p className="text-[10px] text-neutral-400 mt-0.5">
+            Realized across active &amp; closed loans
+          </p>
+        </div>
+
+        <div className="rounded-2xl p-3.5 border border-white/[0.08] bg-luxury-graphite/75">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Pending Interest (येणे व्याज)
+            </span>
+            <span className="text-[9px] font-mono text-amber-300">Receivable</span>
+          </div>
+          <p className="font-mono text-lg sm:text-xl font-bold text-amber-300 mt-1.5 truncate">
+            {maskINR(profitSummary.pendingInterestRupees)}
+          </p>
+          <p className="text-[10px] text-neutral-400 mt-0.5">
+            Accrued &amp; due from active loans
+          </p>
+        </div>
+
+        <div className="rounded-2xl p-3.5 border border-white/[0.08] bg-luxury-graphite/75">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wider text-luxury-gold">
+              Monthly Earning Rate
+            </span>
+            <span className="text-[9px] font-mono text-luxury-gold">/ month</span>
+          </div>
+          <p className="font-mono text-lg sm:text-xl font-bold text-luxury-gold-bright mt-1.5 truncate">
+            {maskINR(profitSummary.monthlyRunRateRupees)}
+          </p>
+          <p className="text-[10px] text-neutral-400 mt-0.5">
+            Active capital: {maskINR(profitSummary.activeRemainingPrincipalRupees)}
+          </p>
+        </div>
+      </div>
+
       {/* ── 6 RATE BREAKDOWN CARDS (Total Cash Financed, 2%, 2.5%, 3%, 1.5%, 1.75%) ── */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {rateCards.map((c, idx) => {
@@ -916,6 +1008,9 @@ function FinanceDashboardContent() {
               </p>
               <p className="text-[9px] text-neutral-400 mt-0.5">
                 {c.rate ? `${c.rate}% per month` : "Overall active capital"}
+              </p>
+              <p className="text-[10px] font-mono font-semibold text-emerald-400 mt-0.5 truncate">
+                Profit: {maskINR(c.profit)}
               </p>
               {isRateActive && (
                 <span className="mt-1.5 inline-block rounded bg-luxury-gold/20 border border-luxury-gold/50 px-1.5 py-0.5 text-[9px] font-bold text-luxury-gold">
@@ -2809,6 +2904,19 @@ function FinanceDashboardContent() {
         isOpen={isDeletedHistoryOpen}
         onClose={() => setIsDeletedHistoryOpen(false)}
         onRestored={fetchData}
+      />
+
+      {/* ========================================================
+          MODAL: TOTAL INTEREST & PROFIT BREAKDOWN (ALL CUSTOMERS)
+          ======================================================== */}
+      <ProfitBreakdownModal
+        isOpen={isProfitModalOpen}
+        onClose={() => setIsProfitModalOpen(false)}
+        summary={profitSummary}
+        onSelectCustomer={(custId) => {
+          setSelectedCustomerId(custId);
+          setTab("all");
+        }}
       />
     </div>
   );

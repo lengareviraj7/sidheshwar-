@@ -55,6 +55,8 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
           payments: payMap.get(l._id.toString()) || [],
         });
         const isClosed = l.status === "closed";
+        const unpaidInt = isClosed ? 0 : ledger.unpaidInterestRupees;
+        const totalProfitEarned = Math.round((ledger.totalInterestPaidRupees + unpaidInt) * 100) / 100;
 
         return {
           "Loan No": l.loanNumber || "",
@@ -69,15 +71,43 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
           "Elapsed Period": ledger.elapsedDescription,
           "Chargeable Months": ledger.chargeableMonths,
           "Original Principal (INR)": ledger.originalPrincipalRupees,
-          "Total Interest Accrued (INR)": ledger.totalAccruedInterestRupees,
+          "Interest Paid (INR)": ledger.totalInterestPaidRupees,
+          "Unpaid Interest (INR)": unpaidInt,
+          "Total Interest Profit (INR)": totalProfitEarned,
           "Total Bill (INR)": ledger.totalBillRupees,
           "Outstanding Principal (INR)": isClosed ? 0 : ledger.outstandingPrincipalRupees,
-          "Unpaid Interest (INR)": isClosed ? 0 : ledger.unpaidInterestRupees,
           "Total Due (INR)": isClosed ? 0 : ledger.totalDueRupees,
           "Total Repaid (INR)": ledger.totalPaidRupees,
           "Loan Status": (l.status || "active").toUpperCase(),
         };
       });
+
+      if (rows.length > 0) {
+        const sumCol = (k: string) =>
+          Math.round(rows.reduce((s, r) => s + (Number(r[k]) || 0), 0) * 100) / 100;
+        rows.push({
+          "Loan No": "TOTAL",
+          "Customer ID": "",
+          "Customer Name": `${rows.length} Loan(s)`,
+          "Mobile": "",
+          "Mortgage Date": "",
+          "Due Date": "",
+          "Pledged Net Wt (g)": sumCol("Pledged Net Wt (g)"),
+          "Monthly Rate (%)": "",
+          "Interest Mode": "",
+          "Elapsed Period": "",
+          "Chargeable Months": "",
+          "Original Principal (INR)": sumCol("Original Principal (INR)"),
+          "Interest Paid (INR)": sumCol("Interest Paid (INR)"),
+          "Unpaid Interest (INR)": sumCol("Unpaid Interest (INR)"),
+          "Total Interest Profit (INR)": sumCol("Total Interest Profit (INR)"),
+          "Total Bill (INR)": sumCol("Total Bill (INR)"),
+          "Outstanding Principal (INR)": sumCol("Outstanding Principal (INR)"),
+          "Total Due (INR)": sumCol("Total Due (INR)"),
+          "Total Repaid (INR)": sumCol("Total Repaid (INR)"),
+          "Loan Status": "",
+        });
+      }
     } else if (type === "finance-payments") {
       sheetName = "Finance Receipts";
       filename = `sidheshwar_finance_payments_${todayStr}.xlsx`;
