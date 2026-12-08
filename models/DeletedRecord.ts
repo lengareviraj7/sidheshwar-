@@ -2,6 +2,9 @@ import mongoose, { Schema, Document, Model } from "mongoose";
 
 export type DeletedEntityType = "customer" | "loan" | "payment";
 
+export const DELETED_RETENTION_DAYS = 90; // 3 months
+export const DELETED_RETENTION_SECONDS = DELETED_RETENTION_DAYS * 24 * 60 * 60;
+
 export interface IDeletedRecord extends Document {
   entityType: DeletedEntityType;
   entityId: string;
@@ -55,6 +58,7 @@ const DeletedRecordSchema = new Schema<IDeletedRecord>(
 
 DeletedRecordSchema.index({ status: 1, deletedAt: -1 });
 DeletedRecordSchema.index({ entityType: 1, deletedAt: -1 });
+DeletedRecordSchema.index({ deletedAt: 1 }, { expireAfterSeconds: DELETED_RETENTION_SECONDS });
 
 export const DeletedRecord: Model<IDeletedRecord> =
   mongoose.models.DeletedRecord ||

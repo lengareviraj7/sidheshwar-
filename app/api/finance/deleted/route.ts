@@ -1,10 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, unauthorizedResponse } from "@/lib/api-auth";
 import connectToDatabase from "@/lib/mongodb";
-import DeletedRecord from "@/models/DeletedRecord";
+import DeletedRecord, {
+  DELETED_RETENTION_DAYS,
+  DELETED_RETENTION_SECONDS,
+} from "@/models/DeletedRecord";
 import { getTodayIST } from "@/lib/mortgage-engine";
 
 export const dynamic = "force-dynamic";
+
+let ttlIndexSynced = false;
+
+async function enforceDeletedRetention() {
+  if (!ttlIndexSynced) {
+    try {
+      await DeletedRecord.syncIndexes();
+      ttlIndexSynced = true;
+    } catch {
+      // Non-fatal if index sync fails transiently
+    }
+  }
+  const cutoffDate = new Date(Date.now() - DELETED_RETENTION_SECONDS * 1000);
+  await DeletedRecord.deleteMany({ deletedAt: { $lte: cutoffDate } });
+}
 
 export async function GET(req: NextRequest) {
   const sessionUser = await authenticateRequest(req);
@@ -18,6 +36,8 @@ export async function GET(req: NextRequest) {
   const format = searchParams.get("format");
 
   try {
+    await enforceDeletedRetention();
+
     const filter: any = {};
     if (entityType && ["customer", "loan", "payment"].includes(entityType)) {
       filter.entityType = entityType;
@@ -42,10 +62,12 @@ export async function GET(req: NextRequest) {
       DeletedRecord.countDocuments({ status: "deleted" }),
     ]);
 
+    const retentionMs = DELETED_RETENTION_SECONDS * 1000;
     const formatted = records.map((r: any) => ({
       ...r,
       id: r._id.toString(),
       amountRupees: (r.amountPaise || 0) / 100,
+      expiresAt: new Date(new Date(r.deletedAt).getTime() + retentionMs).toISOString(),
     }));
 
     if (format === "json") {
@@ -70,6 +92,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       pendingDeletedCount,
+      retentionDays: DELETED_RETENTION_DAYS,
       records: formatted,
     });
   } catch (error: any) {

@@ -10,7 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
-  Trash2,
+  ShieldCheck,
   Upload,
   X,
 } from "lucide-react";
@@ -32,6 +32,7 @@ interface DeletedEntry {
   status: "deleted" | "restored";
   deletedByName?: string;
   deletedAt: string;
+  expiresAt?: string;
   restoredAt?: string;
   restoredByName?: string;
 }
@@ -116,31 +117,6 @@ export default function DeletedHistoryModal({
     }
   };
 
-  const handlePurge = async (rec: DeletedEntry) => {
-    const id = rec.id || rec._id;
-    if (
-      !confirm(
-        `Permanently remove "${rec.title}" from Deleted History? This backup cannot be recovered afterward.`
-      )
-    ) {
-      return;
-    }
-    try {
-      setBusyId(id);
-      setError(null);
-      const res = await fetch(`/api/finance/deleted/${id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || "Failed to purge backup");
-      showToast(data.message || "Removed permanently");
-      await fetchDeleted();
-      if (onRestored) onRestored();
-    } catch (err: any) {
-      alert(err.message || "Failed to remove backup");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleDownloadSingleBackup = (rec: DeletedEntry) => {
     const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), records: [rec] }, null, 2)], {
       type: "application/json;charset=utf-8",
@@ -216,6 +192,20 @@ export default function DeletedHistoryModal({
     });
   };
 
+  const getRetentionLabel = (rec: DeletedEntry) => {
+    const delMs = new Date(rec.deletedAt).getTime();
+    if (isNaN(delMs)) return "";
+    const expMs = rec.expiresAt ? new Date(rec.expiresAt).getTime() : delMs + 90 * 24 * 60 * 60 * 1000;
+    const daysLeft = Math.max(0, Math.ceil((expMs - Date.now()) / (24 * 60 * 60 * 1000)));
+    const expStr = new Date(expMs).toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    });
+    return `Auto-deletes in ${daysLeft}d (${expStr})`;
+  };
+
   if (!isOpen || !mounted) return null;
 
   return createPortal(
@@ -242,7 +232,7 @@ export default function DeletedHistoryModal({
                 )}
               </h3>
               <p className="text-[11px] text-neutral-400">
-                Every deleted customer, Girvi loan, or payment receipt is backed up here for restore or JSON export
+                Protected 3-month (90-day) retention — manual deletion disabled; auto-clears after 90 days
               </p>
             </div>
           </div>
@@ -417,6 +407,10 @@ export default function DeletedHistoryModal({
                           }`
                         : ""}
                     </p>
+                    <p className="text-[10px] font-mono text-amber-300/80 flex items-center gap-1">
+                      <ShieldCheck className="h-3 w-3 text-emerald-400 shrink-0" />
+                      <span>{getRetentionLabel(rec)}</span>
+                    </p>
                   </div>
 
                   <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
@@ -444,16 +438,6 @@ export default function DeletedHistoryModal({
                       title="Download JSON backup of this entry"
                     >
                       <Download className="h-3.5 w-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => handlePurge(rec)}
-                      className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-1.5 text-rose-400 hover:bg-rose-600 hover:text-white transition cursor-pointer disabled:opacity-50"
-                      title="Permanently delete backup from history"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
