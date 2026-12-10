@@ -3,7 +3,7 @@
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Landmark, Download, ReceiptText, X } from "lucide-react";
+import { Landmark, Download, ReceiptText, PackageCheck, X } from "lucide-react";
 
 interface SidebarProps {
   isOpen: boolean;
@@ -154,6 +154,16 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
                 <span className="flex items-center gap-2.5 pl-1">
                   <ReceiptText className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
                   <span>Receipts Ledger (.xlsx)</span>
+                </span>
+              </a>
+              <a
+                href="/api/export/finance-stock"
+                onClick={onClose}
+                className="flex items-center justify-between rounded-xl px-3 py-2 text-[12px] font-medium text-luxury-charcoal/80 hover:bg-white/[0.05] hover:text-white transition-colors"
+              >
+                <span className="flex items-center gap-2.5 pl-1">
+                  <PackageCheck className="h-3.5 w-3.5 text-cyan-400 shrink-0" />
+                  <span>Collateral Stock (.xlsx)</span>
                 </span>
               </a>
             </div>

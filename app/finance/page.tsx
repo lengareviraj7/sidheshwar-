@@ -33,6 +33,7 @@ import {
   Trash2,
   ArchiveRestore,
   TrendingUp,
+  PackageCheck,
 } from "lucide-react";
 import {
   addMonthsClamped,
@@ -50,7 +51,9 @@ import MortgageCalculatorModal from "@/components/MortgageCalculatorModal";
 import InterestControls from "@/components/InterestControls";
 import DeletedHistoryModal from "@/components/DeletedHistoryModal";
 import ProfitBreakdownModal from "@/components/ProfitBreakdownModal";
+import CollateralStockModal from "@/components/CollateralStockModal";
 import { computePortfolioProfitSummary } from "@/lib/profit-summary";
+import { computeCollateralStock } from "@/lib/stock-summary";
 
 interface Customer {
   id: string;
@@ -134,7 +137,10 @@ function FinanceDashboardContent() {
   const [issueDate, setIssueDate] = useState(getTodayIST());
   const [issueItemName, setIssueItemName] = useState("");
   const [issueMetal, setIssueMetal] = useState<"gold" | "silver">("gold");
+  const [issuePurity, setIssuePurity] = useState("22K");
+  const [issueQty, setIssueQty] = useState("1");
   const [issueGrossWeight, setIssueGrossWeight] = useState("");
+  const [issuePacketTag, setIssuePacketTag] = useState("");
   const [issuePromiseDate, setIssuePromiseDate] = useState("");
   const [issueNotes, setIssueNotes] = useState("");
   const [isIssuingLoan, setIsIssuingLoan] = useState(false);
@@ -204,6 +210,9 @@ function FinanceDashboardContent() {
 
   // Total Interest & Profit Breakdown Modal
   const [isProfitModalOpen, setIsProfitModalOpen] = useState(false);
+
+  // Mortgaged Gold & Silver Stock Check Modal
+  const [isStockModalOpen, setIsStockModalOpen] = useState(false);
 
   // Pure Gold Finance Customer Statement Modal (Strictly isolated from Udhari)
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -459,6 +468,11 @@ function FinanceDashboardContent() {
     [loans, customers, todayIST]
   );
 
+  const stockSummary = useMemo(
+    () => computeCollateralStock(loans, todayIST),
+    [loans, todayIST]
+  );
+
   const getRateProfit = (rate: number) => {
     return profitSummary.profitByRate[rate.toFixed(2)] || 0;
   };
@@ -608,10 +622,11 @@ function FinanceDashboardContent() {
             {
               description: issueItemName.trim() || (issueMetal === "gold" ? "Gold Ornament" : "Silver Ornament"),
               metalType: issueMetal,
-              purity: issueMetal === "gold" ? "22K" : "925",
-              quantity: 1,
+              purity: issuePurity.trim() || (issueMetal === "gold" ? "22K" : "925"),
+              quantity: Math.max(1, parseInt(issueQty, 10) || 1),
               grossWeight: parseFloat(issueGrossWeight) || 0,
               netWeight: parseFloat(issueGrossWeight) || 0,
+              identificationMark: issuePacketTag.trim() || undefined,
             },
           ],
           notes: issueNotes.trim() || undefined,
@@ -629,7 +644,10 @@ function FinanceDashboardContent() {
       setIssueRate("2");
       setIssueInterestMode("yearly_compound");
       setIssueItemName("");
+      setIssuePurity(issueMetal === "gold" ? "22K" : "925");
+      setIssueQty("1");
       setIssueGrossWeight("");
+      setIssuePacketTag("");
       setIssuePromiseDate("");
       setIssueNotes("");
 
@@ -857,6 +875,20 @@ function FinanceDashboardContent() {
           >
             <Calculator className="h-4 w-4" />
             <span>Mortgage Calculator</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsStockModalOpen(true)}
+            className="flex items-center gap-1.5 rounded-xl border border-cyan-400/50 bg-cyan-500/15 px-3 py-1.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500 hover:text-black transition cursor-pointer"
+            title="Check Mortgaged Gold & Silver Collateral Stock in Locker"
+          >
+            <PackageCheck className="h-4 w-4" />
+            <span>Stock Check (गहाण माल)</span>
+            {(stockSummary.goldActive.itemCount + stockSummary.silverActive.itemCount) > 0 && (
+              <span className="rounded-full bg-cyan-500/30 border border-cyan-400/40 px-1.5 py-0.2 text-[10px] font-mono font-bold text-cyan-100">
+                {stockSummary.goldActive.itemCount + stockSummary.silverActive.itemCount}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -1880,7 +1912,11 @@ function FinanceDashboardContent() {
                       </label>
                       <select
                         value={issueMetal}
-                        onChange={(e) => setIssueMetal(e.target.value as any)}
+                        onChange={(e) => {
+                          const nextMetal = e.target.value as "gold" | "silver";
+                          setIssueMetal(nextMetal);
+                          setIssuePurity(nextMetal === "gold" ? "22K" : "925");
+                        }}
                         className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs text-white focus:border-luxury-gold focus:outline-none"
                       >
                         <option value="gold">🪙 Gold (सोने)</option>
@@ -1902,6 +1938,47 @@ function FinanceDashboardContent() {
                         value={issueGrossWeight}
                         onChange={(e) => setIssueGrossWeight(e.target.value)}
                         className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-2 text-xs font-mono font-bold text-white focus:border-luxury-gold focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Row 3b: Purity, Qty & Packet / Locker Tag */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-neutral-300 mb-1">
+                        Purity (शुद्धता)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder={issueMetal === "gold" ? "22K" : "925"}
+                        value={issuePurity}
+                        onChange={(e) => setIssuePurity(e.target.value)}
+                        className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-1.5 text-xs font-mono text-white focus:border-luxury-gold focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-neutral-300 mb-1">
+                        Qty (नग)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={issueQty}
+                        onChange={(e) => setIssueQty(e.target.value)}
+                        className="w-full rounded-xl border border-white/10 bg-black/60 px-3 py-1.5 text-xs font-mono text-white focus:border-luxury-gold focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-cyan-300 mb-1">
+                        Packet / Locker Tag (पाकिट नं.)
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Box-A / Pkt-12"
+                        value={issuePacketTag}
+                        onChange={(e) => setIssuePacketTag(e.target.value)}
+                        className="w-full rounded-xl border border-cyan-500/30 bg-black/60 px-3 py-1.5 text-xs font-mono text-white placeholder:text-neutral-600 focus:border-cyan-400 focus:outline-none"
                       />
                     </div>
                   </div>
@@ -2914,6 +2991,19 @@ function FinanceDashboardContent() {
         onClose={() => setIsProfitModalOpen(false)}
         summary={profitSummary}
         onSelectCustomer={(custId) => {
+          setSelectedCustomerId(custId);
+          setTab("all");
+        }}
+      />
+
+      {/* ========================================================
+          MODAL: MORTGAGED GOLD & SILVER COLLATERAL STOCK CHECK
+          ======================================================== */}
+      <CollateralStockModal
+        isOpen={isStockModalOpen}
+        onClose={() => setIsStockModalOpen(false)}
+        stock={stockSummary}
+        onSelectCustomerLoan={(custId) => {
           setSelectedCustomerId(custId);
           setTab("all");
         }}

@@ -136,6 +136,52 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
           "Notes": p.notes || "-",
         };
       });
+    } else if (type === "finance-stock") {
+      sheetName = "Collateral Stock";
+      filename = `sidheshwar_collateral_stock_${todayStr}.xlsx`;
+
+      const loans = await FinanceLoan.find()
+        .populate("customerId", "fullName mobileNumber customerId")
+        .sort({ createdAt: -1 })
+        .lean();
+
+      for (const l of loans as any[]) {
+        const c = l.customerId as any;
+        const isClosed = l.status === "closed";
+        const isOverdue = !isClosed && (l.status === "overdue" || Boolean(l.dueDate && l.dueDate <= todayStr));
+        const items =
+          Array.isArray(l.pledgedItems) && l.pledgedItems.length > 0
+            ? l.pledgedItems
+            : [
+                {
+                  description: "Collateral Ornament",
+                  metalType: "gold",
+                  purity: "22K",
+                  quantity: 1,
+                  grossWeight: l.totalPledgedGrossWeight || 0,
+                  netWeight: l.totalPledgedNetWeight || l.totalPledgedGrossWeight || 0,
+                },
+              ];
+
+        for (const item of items) {
+          rows.push({
+            "Stock Status": isClosed ? "RETURNED" : isOverdue ? "OVERDUE" : "IN LOCKER",
+            "Loan No": l.loanNumber || "",
+            "Mortgage Date": l.mortgageDate || "",
+            "Customer Name": c?.fullName || "",
+            "Mobile": c?.mobileNumber || "",
+            "Ornament": item.description || "",
+            "Metal": (item.metalType || "gold").toUpperCase(),
+            "Purity": item.purity || "",
+            "Qty (pcs)": item.quantity || 1,
+            "Gross Wt (g)": item.grossWeight || 0,
+            "Net Wt (g)": item.netWeight || item.grossWeight || 0,
+            "Packet / Tag": item.identificationMark || "-",
+            "Original Principal (INR)": (l.originalPrincipalPaise || 0) / 100,
+            "Loan Status": (l.status || "active").toUpperCase(),
+          });
+        }
+      }
     } else {
       return NextResponse.json({ success: false, error: "Invalid export type" }, { status: 400 });
     }

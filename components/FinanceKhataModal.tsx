@@ -83,7 +83,9 @@ export default function FinanceKhataModal({
   const [gaveDate, setGaveDate] = useState(getTodayIST());
   const [gaveItemName, setGaveItemName] = useState("");
   const [gaveMetal, setGaveMetal] = useState<"gold" | "silver">("gold");
+  const [gavePurity, setGavePurity] = useState("22K");
   const [gaveWeight, setGaveWeight] = useState("");
+  const [gavePacketTag, setGavePacketTag] = useState("");
   const [gaveDueDate, setGaveDueDate] = useState("");
   const [gaveNotes, setGaveNotes] = useState("");
 
@@ -399,10 +401,11 @@ export default function FinanceKhataModal({
             {
               description: gaveItemName.trim() || (gaveMetal === "gold" ? "Gold Ornament" : "Silver Ornament"),
               metalType: gaveMetal,
-              purity: gaveMetal === "gold" ? "22K" : "925",
+              purity: gavePurity.trim() || (gaveMetal === "gold" ? "22K" : "925"),
               quantity: 1,
               grossWeight: parseFloat(gaveWeight) || 0,
               netWeight: parseFloat(gaveWeight) || 0,
+              identificationMark: gavePacketTag.trim() || undefined,
             },
           ],
           notes: gaveNotes.trim() || undefined,
@@ -421,7 +424,9 @@ export default function FinanceKhataModal({
       setGaveRate("2");
       setGaveInterestMode("yearly_compound");
       setGaveItemName("");
+      setGavePurity("22K");
       setGaveWeight("");
+      setGavePacketTag("");
       setGaveDueDate("");
       setGaveNotes("");
 
@@ -820,7 +825,9 @@ export default function FinanceKhataModal({
               setGaveDate(getTodayIST());
               setGaveItemName("");
               setGaveMetal("gold");
+              setGavePurity("22K");
               setGaveWeight("");
+              setGavePacketTag("");
               setGaveDueDate("");
               setGaveNotes("");
               setIsGaveOpen(true);
@@ -939,12 +946,39 @@ export default function FinanceKhataModal({
                   <label className="block text-[10px] font-bold text-neutral-300 uppercase mb-1">Metal</label>
                   <select
                     value={gaveMetal}
-                    onChange={(e) => setGaveMetal(e.target.value as any)}
+                    onChange={(e) => {
+                      const nextM = e.target.value as "gold" | "silver";
+                      setGaveMetal(nextM);
+                      setGavePurity(nextM === "gold" ? "22K" : "925");
+                    }}
                     className="w-full rounded-xl border border-white/10 bg-black/60 px-2 py-1.5 text-xs text-white"
                   >
                     <option value="gold">Gold</option>
                     <option value="silver">Silver</option>
                   </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-neutral-300 uppercase mb-1">Purity</label>
+                  <input
+                    type="text"
+                    placeholder={gaveMetal === "gold" ? "22K" : "925"}
+                    value={gavePurity}
+                    onChange={(e) => setGavePurity(e.target.value)}
+                    className="w-full rounded-xl border border-white/10 bg-black/60 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-cyan-300 uppercase mb-1">Packet / Locker Tag</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Box-A / Pkt-12"
+                    value={gavePacketTag}
+                    onChange={(e) => setGavePacketTag(e.target.value)}
+                    className="w-full rounded-xl border border-cyan-500/30 bg-black/60 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
                 </div>
               </div>
 
