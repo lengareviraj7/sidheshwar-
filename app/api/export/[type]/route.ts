@@ -3,6 +3,7 @@ import { authenticateRequest, unauthorizedResponse } from "@/lib/api-auth";
 import connectToDatabase from "@/lib/mongodb";
 import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
+import Customer from "@/models/Customer";
 import AppSettings from "@/models/AppSettings";
 import { calculateLoanLedger, getTodayIST } from "@/lib/mortgage-engine";
 import * as XLSX from "xlsx";
@@ -29,7 +30,7 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
       filename = `sidheshwar_gold_finance_loans_${todayStr}.xlsx`;
 
       const loans = await FinanceLoan.find()
-        .populate("customerId", "fullName mobileNumber customerId")
+        .populate({ path: "customerId", model: Customer, select: "fullName mobileNumber customerId" })
         .sort({ createdAt: -1 })
         .lean();
 
@@ -113,8 +114,8 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
       filename = `sidheshwar_finance_payments_${todayStr}.xlsx`;
 
       const payments = await FinancePayment.find()
-        .populate("customerId", "fullName mobileNumber customerId")
-        .populate("loanId", "loanNumber")
+        .populate({ path: "customerId", model: Customer, select: "fullName mobileNumber customerId" })
+        .populate({ path: "loanId", model: FinanceLoan, select: "loanNumber" })
         .sort({ paymentDate: -1, createdAt: -1 })
         .lean();
 
@@ -141,7 +142,7 @@ export async function GET(req: NextRequest, { params }: { params: { type: string
       filename = `sidheshwar_collateral_stock_${todayStr}.xlsx`;
 
       const loans = await FinanceLoan.find()
-        .populate("customerId", "fullName mobileNumber customerId")
+        .populate({ path: "customerId", model: Customer, select: "fullName mobileNumber customerId" })
         .sort({ createdAt: -1 })
         .lean();
 

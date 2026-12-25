@@ -3,6 +3,7 @@ import { authenticateRequest, unauthorizedResponse } from "@/lib/api-auth";
 import connectToDatabase from "@/lib/mongodb";
 import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
+import Customer from "@/models/Customer";
 import CashTransaction from "@/models/CashTransaction";
 import AuditLog from "@/models/AuditLog";
 import { getTodayIST, calculateLoanLedger } from "@/lib/mortgage-engine";
@@ -29,7 +30,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Loan ID is required" }, { status: 400 });
     }
 
-    const loan = await FinanceLoan.findById(loanId).populate("customerId");
+    const loan = await FinanceLoan.findById(loanId).populate({ path: "customerId", model: Customer });
     if (!loan) {
       return NextResponse.json({ success: false, error: "Loan account not found" }, { status: 404 });
     }

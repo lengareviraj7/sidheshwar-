@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import dns from "dns";
+import { registerModels } from "@/lib/register-models";
 
 // Ensure rock-solid SRV DNS resolution for MongoDB Atlas across all macOS/router networks
 try {
@@ -23,6 +24,8 @@ if (!global.mongooseCache) {
 }
 
 export async function connectToDatabase(): Promise<typeof mongoose> {
+  registerModels();
+
   if (cached.conn) {
     return cached.conn;
   }

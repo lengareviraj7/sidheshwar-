@@ -3,6 +3,7 @@ import { authenticateRequest, unauthorizedResponse } from "@/lib/api-auth";
 import connectToDatabase from "@/lib/mongodb";
 import FinanceLoan from "@/models/FinanceLoan";
 import FinancePayment from "@/models/FinancePayment";
+import Customer from "@/models/Customer";
 import CashTransaction from "@/models/CashTransaction";
 import AuditLog from "@/models/AuditLog";
 import DeletedRecord from "@/models/DeletedRecord";
@@ -19,8 +20,8 @@ export async function DELETE(req: NextRequest, { params }: { params: { id: strin
 
   try {
     const payment = await FinancePayment.findById(id)
-      .populate("customerId", "fullName mobileNumber customerId address")
-      .populate("loanId", "loanNumber mortgageDate monthlyRate interestMode")
+      .populate({ path: "customerId", model: Customer, select: "fullName mobileNumber customerId address" })
+      .populate({ path: "loanId", model: FinanceLoan, select: "loanNumber mortgageDate monthlyRate interestMode" })
       .lean();
     if (!payment) {
       return NextResponse.json({ success: false, error: "Payment receipt not found" }, { status: 404 });
